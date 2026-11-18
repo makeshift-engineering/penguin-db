@@ -2,6 +2,7 @@ package statemachine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -324,5 +325,63 @@ func TestLSMStateMachine_CloseEnsuresNoFurtherOperations(t *testing.T) {
 
 	if err := fsm.Restore(bytes.NewReader(nil)); !errors.Is(err, storage.ErrEngineClosed) {
 		t.Errorf("expected ErrEngineClosed on Restore, got %v", err)
+	}
+}
+
+// TestLSMStateMachine_RestoreClearsExistingKeys verifies BUG-15: Restore clears
+// pre-existing engine keys so stale keys not in the snapshot do not survive, while
+// a corrupt snapshot payload leaves existing keys intact.
+func TestLSMStateMachine_RestoreClearsExistingKeys(t *testing.T) {
+	// Source engine with snapshot data: shared=new, snap_only=val
+	srcEngine := openTestEngine(t)
+	srcFSM := NewLSMStateMachine(srcEngine)
+	defer srcFSM.Close()
+
+	if err := srcEngine.Put(context.Background(), []byte("shared"), []byte("new-val")); err != nil {
+		t.Fatalf("src Put failed: %v", err)
+	}
+	if err := srcEngine.Put(context.Background(), []byte("snap_only"), []byte("snap-val")); err != nil {
+		t.Fatalf("src Put failed: %v", err)
+	}
+
+	snapReader, err := srcFSM.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot failed: %v", err)
+	}
+	defer snapReader.Close()
+
+	// Target engine with pre-existing stale_only and old shared keys.
+	dstEngine := openTestEngine(t)
+	dstFSM := NewLSMStateMachine(dstEngine)
+	defer dstFSM.Close()
+
+	if err := dstEngine.Put(context.Background(), []byte("stale_only"), []byte("must-be-removed")); err != nil {
+		t.Fatalf("dst Put failed: %v", err)
+	}
+	if err := dstEngine.Put(context.Background(), []byte("shared"), []byte("old-val")); err != nil {
+		t.Fatalf("dst Put failed: %v", err)
+	}
+
+	// Corrupt restore MUST fail without wiping existing data.
+	if err := dstFSM.Restore(bytes.NewReader([]byte{0x01, 0x02})); !errors.Is(err, ErrCorruptSnapshotData) {
+		t.Fatalf("expected ErrCorruptSnapshotData, got %v", err)
+	}
+	if val, err := dstEngine.Get([]byte("stale_only")); err != nil || string(val) != "must-be-removed" {
+		t.Fatalf("corrupt Restore wiped pre-existing key: val=%q err=%v", string(val), err)
+	}
+
+	// Valid restore MUST delete stale_only and install exact snapshot state.
+	if err := dstFSM.Restore(snapReader); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+
+	if _, err := dstEngine.Get([]byte("stale_only")); !errors.Is(err, storage.ErrKeyNotFound) {
+		t.Fatalf("BUG-15: stale_only survived snapshot Restore, err=%v", err)
+	}
+	if val, err := dstEngine.Get([]byte("shared")); err != nil || string(val) != "new-val" {
+		t.Fatalf("expected shared=new-val, got %q err=%v", string(val), err)
+	}
+	if val, err := dstEngine.Get([]byte("snap_only")); err != nil || string(val) != "snap-val" {
+		t.Fatalf("expected snap_only=snap-val, got %q err=%v", string(val), err)
 	}
 }

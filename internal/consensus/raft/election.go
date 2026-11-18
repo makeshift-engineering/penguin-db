@@ -3,7 +3,6 @@ package raft
 import (
 	"context"
 	"log/slog"
-	"math/rand"
 	"time"
 
 	consensuspb "github.com/makeshift-engineering/penguin-db/gen/go/consensus/v1"
@@ -11,7 +10,7 @@ import (
 
 func (r *RaftNode) randomElectionTimeout() time.Duration {
 	delta := r.cfg.ElectionTimeoutMax - r.cfg.ElectionTimeoutMin
-	jitter := time.Duration(rand.Int63n(int64(delta)))
+	jitter := time.Duration(r.rng.Int63n(int64(delta)))
 	return r.cfg.ElectionTimeoutMin + jitter
 }
 
@@ -19,14 +18,20 @@ func (r *RaftNode) resetElectionTimer() {
 	if r.electionTimer != nil {
 		r.electionTimer.Stop()
 	}
+	r.electionTimerGen++
+	gen := r.electionTimerGen
 	timeout := r.randomElectionTimeout()
 	r.electionTimer = time.AfterFunc(timeout, func() {
-		r.eventChan <- electionTimeoutEvent{}
+		select {
+		case r.eventChan <- electionTimeoutEvent{gen: gen}:
+		case <-r.stopChan:
+		}
 	})
 	r.lastHeartbeatTime = time.Now()
 }
 
 func (r *RaftNode) stopElectionTimer() {
+	r.electionTimerGen++
 	if r.electionTimer != nil {
 		r.electionTimer.Stop()
 	}
@@ -43,11 +48,13 @@ func (r *RaftNode) becomeFollower(term uint64, leaderID string) {
 		if err := r.log.SetMeta(r.currentTerm, r.votedFor); err != nil {
 			slog.Error("Failed persisting metadata during follower step-down", "node", r.cfg.NodeID, "error", err)
 		}
+	} else if prevRole == RoleCandidate && term == r.currentTerm {
+		if err := r.log.SetMeta(r.currentTerm, r.votedFor); err != nil {
+			slog.Error("Failed persisting metadata during same-term candidate step-down", "node", r.cfg.NodeID, "error", err)
+		}
 	}
 
-	if r.heartbeatTicker != nil {
-		r.heartbeatTicker.Stop()
-	}
+	r.stopHeartbeatTicker()
 
 	if prevRole == RoleLeader {
 		r.proposalsMu.Lock()
@@ -167,10 +174,14 @@ func (r *RaftNode) broadcastRequestVote(isPreVote bool) {
 				return
 			}
 
-			r.eventChan <- voteResponseEvent{
+			select {
+			case r.eventChan <- voteResponseEvent{
 				from:      id,
+				reqTerm:   termToSend,
 				resp:      resp,
 				isPreVote: isPreVote,
+			}:
+			case <-r.stopChan:
 			}
 		}(peerID)
 	}
@@ -185,7 +196,10 @@ func (r *RaftNode) handleVoteResponse(event voteResponseEvent) {
 	}
 
 	if event.isPreVote {
-		if r.role != RolePreCandidate || resp.Term < r.currentTerm {
+		// Validate against the projected term sent in this PreVote round so stale
+		// PreVote responses from earlier terms are rejected while valid grants from
+		// lagging followers (whose resp.Term < r.currentTerm) are still accepted.
+		if r.role != RolePreCandidate || event.reqTerm != r.currentTerm+1 {
 			return
 		}
 		if resp.VoteGranted {
@@ -199,7 +213,7 @@ func (r *RaftNode) handleVoteResponse(event voteResponseEvent) {
 		return
 	}
 
-	if r.role != RoleCandidate || resp.Term != r.currentTerm {
+	if r.role != RoleCandidate || event.reqTerm != r.currentTerm || resp.Term != r.currentTerm {
 		return
 	}
 
@@ -216,6 +230,10 @@ func (r *RaftNode) HandleRequestVote(ctx context.Context, req *consensuspb.Reque
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.stopped {
+		return nil, ErrStopped
+	}
+
 	if req.Term < r.currentTerm {
 		return &consensuspb.RequestVoteResponse{
 			Term:        r.currentTerm,
@@ -228,7 +246,7 @@ func (r *RaftNode) HandleRequestVote(ctx context.Context, req *consensuspb.Reque
 	}
 
 	if req.IsPreVote {
-		if time.Since(r.lastHeartbeatTime) < r.cfg.ElectionTimeoutMin {
+		if r.role == RoleLeader || time.Since(r.lastHeartbeatTime) < r.cfg.ElectionTimeoutMin {
 			return &consensuspb.RequestVoteResponse{
 				Term:        r.currentTerm,
 				VoteGranted: false,

@@ -69,10 +69,18 @@ func (s *Segment) Append(entry *consensuspb.LogEntry) (int64, int64, error) {
 		return 0, 0, ErrClosedSegment
 	}
 
-	payloadLen := uint32(len(entry.Data))
-	if payloadLen > maxPayloadSize {
-		return 0, 0, fmt.Errorf("entry data exceeds max payload size: %d", payloadLen)
+	if entry == nil {
+		return 0, 0, errors.New("cannot append nil log entry")
 	}
+
+	if entry.Type < 0 || entry.Type > 255 {
+		return 0, 0, fmt.Errorf("entry type %d exceeds uint8 range [0, 255]", entry.Type)
+	}
+
+	if uint64(len(entry.Data)) > uint64(maxPayloadSize) {
+		return 0, 0, fmt.Errorf("entry data exceeds max payload size: %d", len(entry.Data))
+	}
+	payloadLen := uint32(len(entry.Data))
 
 	recordLen := int64(headerSize + payloadLen)
 	buf := make([]byte, recordLen)
@@ -148,6 +156,9 @@ func (s *Segment) ReadAt(offset int64) (*consensuspb.LogEntry, error) {
 
 type ScanRecord func(entry *consensuspb.LogEntry, offset int64, length int64) error
 
+// Scan reads every valid record in the segment sequentially and invokes fn.
+// It acquires an exclusive write lock because recovery may mutate the segment
+// file in-place via truncateTo if a torn write or corrupted tail is encountered.
 func (s *Segment) Scan(fn ScanRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

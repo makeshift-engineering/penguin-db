@@ -1,8 +1,10 @@
 package log
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +18,8 @@ import (
 const (
 	defaultMaxSegmentSize = 64 * 1024 * 1024
 	segmentFileExt        = ".log"
+	snapshotFileName      = "snapshot.dat"
+	tempSnapshotFile      = "snapshot.dat.tmp"
 )
 
 var (
@@ -37,6 +41,10 @@ type RaftLog interface {
 
 	TruncateSuffix(fromIndex uint64) error
 	TruncatePrefix(upToIndex uint64) error
+
+	SaveSnapshot(lastIncludedIndex, lastIncludedTerm uint64, reader io.Reader) error
+	LoadSnapshot() (lastIncludedIndex, lastIncludedTerm uint64, reader io.ReadCloser, err error)
+	SnapshotMeta() (lastIncludedIndex, lastIncludedTerm uint64)
 
 	Sync() error
 	Close() error
@@ -78,6 +86,14 @@ func OpenPersistentLog(dir string) (*PersistentLog, error) {
 }
 
 func (pl *PersistentLog) recover() error {
+	_ = os.Remove(filepath.Join(pl.dir, tempSnapshotFile))
+
+	snapIdx, snapTerm := pl.metaStore.GetSnapshotMeta()
+	if snapIdx > 0 {
+		pl.index = NewLogIndex(snapIdx + 1)
+		pl.index.SetSnapshotTerm(snapTerm)
+	}
+
 	entries, err := os.ReadDir(pl.dir)
 	if err != nil {
 		return err
@@ -120,6 +136,9 @@ func (pl *PersistentLog) recover() error {
 		pl.segments[base] = seg
 
 		err = seg.Scan(func(e *consensuspb.LogEntry, offset, length int64) error {
+			if e.Index <= snapIdx {
+				return nil
+			}
 			pl.index.Append(e.Index, e.Term, base, offset, length)
 			return nil
 		})
@@ -255,6 +274,12 @@ func (pl *PersistentLog) TruncateSuffix(fromIndex uint64) error {
 		if errors.Is(err, ErrIndexNotFound) {
 			return nil
 		}
+		if errors.Is(err, ErrIndexTooSmall) {
+			if fromIndex >= pl.index.FirstIndex() {
+				return nil
+			}
+			return ErrCompactPrecedes
+		}
 		return err
 	}
 
@@ -267,12 +292,17 @@ func (pl *PersistentLog) TruncateSuffix(fromIndex uint64) error {
 		}
 	}
 
+	removed := false
 	for base, s := range pl.segments {
 		if base > loc.segmentBase {
 			_ = s.Close()
 			_ = os.Remove(s.path)
 			delete(pl.segments, base)
+			removed = true
 		}
+	}
+	if removed {
+		syncDir(pl.dir)
 	}
 
 	pl.activeSegment = seg
@@ -285,18 +315,105 @@ func (pl *PersistentLog) TruncatePrefix(uptoIndex uint64) error {
 
 	pl.index.TruncatePrefix(uptoIndex)
 
-	for base, seg := range pl.segments {
+	// Sort segment base indices so we can compute each non-active segment's
+	// last contained index (nextBase - 1). Only delete a segment when ALL of
+	// its entries are <= uptoIndex.
+	bases := make([]uint64, 0, len(pl.segments))
+	for base := range pl.segments {
+		bases = append(bases, base)
+	}
+	sort.Slice(bases, func(i, j int) bool {
+		return bases[i] < bases[j]
+	})
+
+	removed := false
+	for i, base := range bases {
+		seg := pl.segments[base]
 		if seg == pl.activeSegment {
 			continue
 		}
-
-		if base <= uptoIndex {
+		if i+1 >= len(bases) {
+			continue
+		}
+		lastIndexInSegment := bases[i+1] - 1
+		if lastIndexInSegment <= uptoIndex {
 			_ = seg.Close()
 			_ = os.Remove(seg.path)
 			delete(pl.segments, base)
+			removed = true
 		}
 	}
+	if removed {
+		syncDir(pl.dir)
+	}
 	return nil
+}
+
+func (pl *PersistentLog) SaveSnapshot(lastIncludedIndex, lastIncludedTerm uint64, reader io.Reader) error {
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+
+	tempPath := filepath.Join(pl.dir, tempSnapshotFile)
+	snapPath := filepath.Join(pl.dir, snapshotFileName)
+
+	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("failed to create temp snapshot file: %w", err)
+	}
+
+	if reader != nil {
+		if _, err := io.Copy(file, reader); err != nil {
+			_ = file.Close()
+			_ = os.Remove(tempPath)
+			return fmt.Errorf("failed to write snapshot payload: %w", err)
+		}
+	}
+
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("failed to fsync snapshot file: %w", err)
+	}
+
+	if err := file.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("failed to close temp snapshot file: %w", err)
+	}
+
+	if err := os.Rename(tempPath, snapPath); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("failed to rename snapshot file: %w", err)
+	}
+	syncDir(pl.dir)
+
+	if err := pl.metaStore.SetSnapshotMeta(lastIncludedIndex, lastIncludedTerm); err != nil {
+		return fmt.Errorf("failed to persist snapshot metadata: %w", err)
+	}
+
+	pl.index.SetSnapshotTerm(lastIncludedTerm)
+	return nil
+}
+
+func (pl *PersistentLog) LoadSnapshot() (uint64, uint64, io.ReadCloser, error) {
+	pl.mu.RLock()
+	defer pl.mu.RUnlock()
+
+	snapIdx, snapTerm := pl.metaStore.GetSnapshotMeta()
+	if snapIdx == 0 {
+		return 0, 0, nil, os.ErrNotExist
+	}
+
+	snapPath := filepath.Join(pl.dir, snapshotFileName)
+	data, err := os.ReadFile(snapPath)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("failed reading snapshot file: %w", err)
+	}
+
+	return snapIdx, snapTerm, io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func (pl *PersistentLog) SnapshotMeta() (uint64, uint64) {
+	return pl.metaStore.GetSnapshotMeta()
 }
 
 func (pl *PersistentLog) Sync() error {

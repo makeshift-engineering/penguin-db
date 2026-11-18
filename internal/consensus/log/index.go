@@ -18,9 +18,10 @@ type entryLocation struct {
 }
 
 type LogIndex struct {
-	mu         sync.RWMutex
-	firstIndex uint64
-	entries    []entryLocation
+	mu           sync.RWMutex
+	firstIndex   uint64
+	snapshotTerm uint64
+	entries      []entryLocation
 }
 
 func NewLogIndex(firstIndex uint64) *LogIndex {
@@ -62,12 +63,18 @@ func (li *LogIndex) LookUp(index uint64) (entryLocation, error) {
 	return li.entries[slot], nil
 }
 
+func (li *LogIndex) SetSnapshotTerm(term uint64) {
+	li.mu.Lock()
+	defer li.mu.Unlock()
+	li.snapshotTerm = term
+}
+
 func (li *LogIndex) LastIndexAndTerm() (uint64, uint64) {
 	li.mu.RLock()
 	defer li.mu.RUnlock()
 
 	if len(li.entries) == 0 {
-		return li.firstIndex - 1, 0
+		return li.firstIndex - 1, li.snapshotTerm
 	}
 
 	lastIndex := li.firstIndex + uint64(len(li.entries)) - 1
@@ -85,7 +92,12 @@ func (li *LogIndex) TruncateSuffix(fromIndex uint64) {
 	li.mu.Lock()
 	defer li.mu.Unlock()
 
-	if fromIndex <= li.firstIndex {
+	if fromIndex < li.firstIndex {
+		// Guard against silently clearing retained entries when called with an
+		// index already preceding the compacted prefix boundary.
+		return
+	}
+	if fromIndex == li.firstIndex {
 		li.entries = li.entries[:0]
 		return
 	}
@@ -103,6 +115,9 @@ func (li *LogIndex) TruncatePrefix(upToIndex uint64) {
 		return
 	}
 	discardCount := upToIndex - li.firstIndex + 1
+	if discardCount > 0 && discardCount <= uint64(len(li.entries)) {
+		li.snapshotTerm = li.entries[discardCount-1].term
+	}
 	if discardCount >= uint64(len(li.entries)) {
 		li.entries = li.entries[:0]
 		li.firstIndex = upToIndex + 1

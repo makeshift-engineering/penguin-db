@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -551,12 +552,224 @@ func TestPersistentLog_ConcurrentOperations(t *testing.T) {
 					Type:  consensuspb.EntryType_ENTRY_TYPE_NORMAL,
 					Data:  fmt.Appendf(nil, "concurrent-append-%d-%d", appenderID, newIdx),
 				}
-				pl.activeSegment.Append(newEntry)
-				pl.index.Append(newIdx, 1, pl.activeSegment.baseIndex, 0, 0)
+				offset, length, err := pl.activeSegment.Append(newEntry)
+				if err != nil {
+					pl.mu.Unlock()
+					t.Errorf("appender %d failed appending entry %d: %v", appenderID, newIdx, err)
+					return
+				}
+				pl.index.Append(newIdx, 1, pl.activeSegment.baseIndex, offset, length)
 				pl.mu.Unlock()
 			}
 		}(a)
 	}
 
 	wg.Wait()
+
+	// Verify every concurrently appended entry (51..90) reads back with its true index and payload.
+	for idx := uint64(51); idx <= 90; idx++ {
+		entry, err := pl.GetEntry(idx)
+		if err != nil {
+			t.Fatalf("failed reading concurrently appended entry %d: %v", idx, err)
+		}
+		if entry.Index != idx {
+			t.Fatalf("entry %d returned wrong index %d (offset bug)", idx, entry.Index)
+		}
+		if !bytes.Contains(entry.Data, fmt.Appendf(nil, "-%d", idx)) {
+			t.Fatalf("entry %d has mismatched payload %q", idx, string(entry.Data))
+		}
+	}
+}
+
+// TestPersistentLog_SnapshotPersistenceAndRecovery verifies that SaveSnapshot durably
+// persists snapshot bytes and metadata, preserves snapshot metadata across SetMeta updates,
+// and restores FirstIndex, LastIndexAndTerm, and snapshot payload after restart.
+func TestPersistentLog_SnapshotPersistenceAndRecovery(t *testing.T) {
+	dir := t.TempDir()
+
+	pl, err := OpenPersistentLog(dir)
+	if err != nil {
+		t.Fatalf("OpenPersistentLog failed: %v", err)
+	}
+
+	entries := []*consensuspb.LogEntry{
+		{Index: 1, Term: 1, Type: consensuspb.EntryType_ENTRY_TYPE_NORMAL, Data: []byte("e1")},
+		{Index: 2, Term: 1, Type: consensuspb.EntryType_ENTRY_TYPE_NORMAL, Data: []byte("e2")},
+		{Index: 3, Term: 2, Type: consensuspb.EntryType_ENTRY_TYPE_NORMAL, Data: []byte("e3")},
+	}
+	if err := pl.Append(entries); err != nil {
+		t.Fatalf("Append failed: %v", err)
+	}
+
+	snapPayload := []byte("durable-snapshot-image-bytes")
+	if err := pl.SaveSnapshot(3, 2, bytes.NewReader(snapPayload)); err != nil {
+		t.Fatalf("SaveSnapshot failed: %v", err)
+	}
+	if err := pl.TruncatePrefix(3); err != nil {
+		t.Fatalf("TruncatePrefix failed: %v", err)
+	}
+
+	// Updating term/vote must preserve SnapshotIndex and SnapshotTerm.
+	if err := pl.SetMeta(4, "node-1"); err != nil {
+		t.Fatalf("SetMeta failed: %v", err)
+	}
+
+	// Empty log after full compaction must still report (3, 2) for LastIndexAndTerm.
+	lastIdx, lastTerm := pl.LastIndexAndTerm()
+	if lastIdx != 3 || lastTerm != 2 {
+		t.Fatalf("expected LastIndexAndTerm=(3, 2) after full compaction, got (%d, %d)", lastIdx, lastTerm)
+	}
+
+	if err := pl.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	// Reopen from disk and verify full recovery.
+	reopened, err := OpenPersistentLog(dir)
+	if err != nil {
+		t.Fatalf("reopening log failed: %v", err)
+	}
+	defer reopened.Close()
+
+	if reopened.CurrentTerm() != 4 || reopened.VotedFor() != "node-1" {
+		t.Fatalf("expected term=4, votedFor=node-1, got term=%d votedFor=%q", reopened.CurrentTerm(), reopened.VotedFor())
+	}
+
+	snapIdx, snapTerm := reopened.SnapshotMeta()
+	if snapIdx != 3 || snapTerm != 2 {
+		t.Fatalf("expected SnapshotMeta=(3, 2), got (%d, %d)", snapIdx, snapTerm)
+	}
+
+	if reopened.FirstIndex() != 4 {
+		t.Fatalf("expected FirstIndex=4 after recovery, got %d", reopened.FirstIndex())
+	}
+
+	rLastIdx, rLastTerm := reopened.LastIndexAndTerm()
+	if rLastIdx != 3 || rLastTerm != 2 {
+		t.Fatalf("expected recovered LastIndexAndTerm=(3, 2), got (%d, %d)", rLastIdx, rLastTerm)
+	}
+
+	loadedIdx, loadedTerm, rc, err := reopened.LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot failed: %v", err)
+	}
+	defer rc.Close()
+
+	loadedBytes, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("reading loaded snapshot failed: %v", err)
+	}
+	if loadedIdx != 3 || loadedTerm != 2 || !bytes.Equal(loadedBytes, snapPayload) {
+		t.Fatalf("snapshot mismatch: idx=%d term=%d payload=%q", loadedIdx, loadedTerm, string(loadedBytes))
+	}
+}
+
+// TestPersistentLog_TruncatePrefixPreservesLiveEntriesInSegment verifies BUG-7:
+// TruncatePrefix must only delete a non-active segment when ALL of its entries are
+// <= uptoIndex, never deleting a segment that still contains live entries > uptoIndex.
+func TestPersistentLog_TruncatePrefixPreservesLiveEntriesInSegment(t *testing.T) {
+	dir := t.TempDir()
+
+	pl, err := OpenPersistentLog(dir)
+	if err != nil {
+		t.Fatalf("OpenPersistentLog failed: %v", err)
+	}
+	defer pl.Close()
+
+	// Each entry is 27 header + 70 data = 97 bytes; maxSegSize=120 rolls after 2 entries per segment.
+	// Seg 1: entries 1, 2
+	// Seg 3: entries 3, 4
+	// Seg 5 (active): entries 5, 6
+	pl.maxSegSize = 120
+	entries := make([]*consensuspb.LogEntry, 6)
+	for i := range entries {
+		entries[i] = &consensuspb.LogEntry{
+			Index: uint64(i + 1),
+			Term:  1,
+			Type:  consensuspb.EntryType_ENTRY_TYPE_NORMAL,
+			Data:  bytes.Repeat([]byte{byte('A' + i)}, 70),
+		}
+	}
+	if err := pl.Append(entries); err != nil {
+		t.Fatalf("Append failed: %v", err)
+	}
+	if len(pl.segments) != 3 {
+		t.Fatalf("expected 3 segments (bases 1,3,5), got %d", len(pl.segments))
+	}
+
+	// Compact through index 3: segment 1 (entries 1..2) should be deleted,
+	// but segment 3 (entries 3..4) MUST be retained because entry 4 is still live!
+	if err := pl.TruncatePrefix(3); err != nil {
+		t.Fatalf("TruncatePrefix(3) failed: %v", err)
+	}
+
+	if _, exists := pl.segments[1]; exists {
+		t.Fatalf("expected fully compacted segment 1 to be deleted")
+	}
+	if _, exists := pl.segments[3]; !exists {
+		t.Fatalf("BUG-7: segment 3 was prematurely deleted while entry 4 was still live")
+	}
+
+	entry4, err := pl.GetEntry(4)
+	if err != nil {
+		t.Fatalf("failed reading live entry 4 after TruncatePrefix(3): %v", err)
+	}
+	if entry4.Index != 4 || !bytes.Equal(entry4.Data, bytes.Repeat([]byte{'D'}, 70)) {
+		t.Fatalf("corrupted entry 4 after TruncatePrefix(3)")
+	}
+
+	// Now compact through index 4: segment 3 is fully compacted and must be deleted.
+	if err := pl.TruncatePrefix(4); err != nil {
+		t.Fatalf("TruncatePrefix(4) failed: %v", err)
+	}
+	if _, exists := pl.segments[3]; exists {
+		t.Fatalf("expected fully compacted segment 3 to be deleted after TruncatePrefix(4)")
+	}
+}
+
+// TestSegment_AppendRejectsOutOfRangeEntryType verifies BUG-8: Segment.Append validates
+// that entry is non-nil and entry.Type fits in uint8 [0, 255] before writing.
+func TestSegment_AppendRejectsOutOfRangeEntryType(t *testing.T) {
+	dir := t.TempDir()
+	seg, err := OpenSegment(filepath.Join(dir, "00000000000000000001.log"), 1)
+	if err != nil {
+		t.Fatalf("OpenSegment failed: %v", err)
+	}
+	defer seg.Close()
+
+	if _, _, err := seg.Append(nil); err == nil {
+		t.Fatal("expected error when appending nil entry")
+	}
+	if _, _, err := seg.Append(&consensuspb.LogEntry{
+		Index: 1,
+		Term:  1,
+		Type:  consensuspb.EntryType(256),
+		Data:  []byte("bad-type"),
+	}); err == nil {
+		t.Fatal("expected error when appending entry.Type > 255")
+	}
+	if _, _, err := seg.Append(&consensuspb.LogEntry{
+		Index: 1,
+		Term:  1,
+		Type:  consensuspb.EntryType(-1),
+		Data:  []byte("neg-type"),
+	}); err == nil {
+		t.Fatal("expected error when appending entry.Type < 0")
+	}
+}
+
+// TestLogIndex_TruncateSuffixIgnoresCompactedRange verifies BUG-14: calling
+// TruncateSuffix with an index strictly less than firstIndex does not wipe retained entries.
+func TestLogIndex_TruncateSuffixIgnoresCompactedRange(t *testing.T) {
+	idx := NewLogIndex(5)
+	idx.Append(5, 1, 5, 0, 10)
+	idx.Append(6, 1, 5, 10, 10)
+	idx.Append(7, 1, 5, 20, 10)
+
+	idx.TruncateSuffix(3) // below firstIndex=5 -> must be no-op
+
+	lastIdx, _ := idx.LastIndexAndTerm()
+	if lastIdx != 7 {
+		t.Fatalf("BUG-14: TruncateSuffix(3) wiped retained entries; got lastIdx=%d, want 7", lastIdx)
+	}
 }

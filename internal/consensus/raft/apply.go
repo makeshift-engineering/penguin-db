@@ -1,6 +1,11 @@
 package raft
 
-import "log/slog"
+import (
+	"errors"
+	"log/slog"
+
+	"github.com/makeshift-engineering/penguin-db/internal/consensus/log"
+)
 
 func (r *RaftNode) advanceCommitIndex() {
 	if r.role != RoleLeader {
@@ -36,9 +41,15 @@ func (r *RaftNode) applyWorker() {
 
 		case <-r.applyChan:
 			for {
+				// Hold applyMu across FSM apply and lastApplied update so TakeSnapshot,
+				// HandleInstallSnapshot, and sendSnapshotToPeer cannot observe a torn
+				// (FSM state, lastApplied) pair.
+				r.applyMu.Lock()
+
 				r.mu.RLock()
 				if r.stopped {
 					r.mu.RUnlock()
+					r.applyMu.Unlock()
 					return
 				}
 				nextToApply := r.lastApplied + 1
@@ -51,25 +62,48 @@ func (r *RaftNode) applyWorker() {
 						r.lastApplied = firstIndex - 1
 					}
 					r.mu.Unlock()
+					r.applyMu.Unlock()
 					continue
 				}
-				r.mu.RUnlock()
-
 				if nextToApply > commitIndex {
+					r.mu.RUnlock()
+					r.applyMu.Unlock()
 					break
 				}
-
 				entry, err := r.log.GetEntry(nextToApply)
+				r.mu.RUnlock()
+
 				if err != nil {
+					if errors.Is(err, log.ErrCompactPrecedes) {
+						r.mu.Lock()
+						if fi := r.log.FirstIndex(); fi > 0 && r.lastApplied < fi-1 {
+							r.lastApplied = fi - 1
+						}
+						r.mu.Unlock()
+						r.applyMu.Unlock()
+						continue
+					}
 					slog.Error("Failed reading committed log entry to apply", "index", nextToApply, "error", err)
+					r.applyMu.Unlock()
+					r.proposalsMu.Lock()
+					if ch, exists := r.proposals[nextToApply]; exists {
+						ch <- err
+						close(ch)
+						delete(r.proposals, nextToApply)
+					}
+					r.proposalsMu.Unlock()
 					break
 				}
 
 				_, applyErr := r.fsm.Apply(entry)
 
 				r.mu.Lock()
-				r.lastApplied = nextToApply
+				if nextToApply > r.lastApplied {
+					r.lastApplied = nextToApply
+				}
 				r.mu.Unlock()
+
+				r.applyMu.Unlock()
 
 				r.maybeTriggerSnapshot()
 

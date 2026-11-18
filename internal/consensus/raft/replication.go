@@ -8,18 +8,44 @@ import (
 	consensuspb "github.com/makeshift-engineering/penguin-db/gen/go/consensus/v1"
 )
 
-func (r *RaftNode) startHeartbeatTicker() {
+func (r *RaftNode) stopHeartbeatTicker() {
+	if r.heartbeatStopChan != nil {
+		close(r.heartbeatStopChan)
+		r.heartbeatStopChan = nil
+	}
 	if r.heartbeatTicker != nil {
 		r.heartbeatTicker.Stop()
+		r.heartbeatTicker = nil
 	}
-	r.heartbeatTicker = time.NewTicker(r.cfg.HeartbeatInterval)
+}
+
+func (r *RaftNode) startHeartbeatTicker() {
+	r.stopHeartbeatTicker()
+	if r.stopped {
+		return
+	}
+	ticker := time.NewTicker(r.cfg.HeartbeatInterval)
+	stopCh := make(chan struct{})
+	r.heartbeatTicker = ticker
+	r.heartbeatStopChan = stopCh
+
+	r.wg.Add(1)
 	go func() {
+		defer r.wg.Done()
 		for {
 			select {
 			case <-r.stopChan:
 				return
-			case <-r.heartbeatTicker.C:
-				r.eventChan <- heartbeatTickEvent{}
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				select {
+				case r.eventChan <- heartbeatTickEvent{}:
+				case <-stopCh:
+					return
+				case <-r.stopChan:
+					return
+				}
 			}
 		}
 	}()
@@ -95,11 +121,15 @@ func (r *RaftNode) replicateToPeer(peerID string) {
 			return
 		}
 
-		r.eventChan <- appendResponseEvent{
+		select {
+		case r.eventChan <- appendResponseEvent{
 			from:        id,
 			req:         request,
 			resp:        resp,
 			entriesSent: len(request.Entries),
+		}:
+		case <-r.stopChan:
+			r.peerTracker.SetInFlight(id, false)
 		}
 	}(peerID, req)
 }
@@ -119,8 +149,19 @@ func (r *RaftNode) handleAppendResponse(event appendResponseEvent) {
 	}
 
 	if resp.Success {
-		r.peerTracker.UpdateProgress(event.from, resp.MatchIndex)
+		confirmedMatch := resp.MatchIndex
+		if event.req != nil {
+			maxMatch := event.req.PrevLogIndex + uint64(event.entriesSent)
+			if confirmedMatch > maxMatch {
+				confirmedMatch = maxMatch
+			}
+		}
+		r.peerTracker.UpdateProgress(event.from, confirmedMatch)
 		r.advanceCommitIndex()
+		lastLogIndex, _ := r.log.LastIndexAndTerm()
+		if confirmedMatch < lastLogIndex {
+			r.replicateToPeer(event.from)
+		}
 		return
 	}
 
@@ -144,6 +185,10 @@ func (r *RaftNode) HandleAppendEntries(ctx context.Context, req *consensuspb.App
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.stopped {
+		return nil, ErrStopped
+	}
+
 	if req.Term < r.currentTerm {
 		return &consensuspb.AppendEntriesResponse{
 			Term:    r.currentTerm,
@@ -153,10 +198,10 @@ func (r *RaftNode) HandleAppendEntries(ctx context.Context, req *consensuspb.App
 
 	if req.Term > r.currentTerm || r.role != RoleFollower {
 		r.becomeFollower(req.Term, req.LeaderId)
+	} else {
+		r.leaderID = req.LeaderId
+		r.resetElectionTimer()
 	}
-
-	r.leaderID = req.LeaderId
-	r.resetElectionTimer()
 
 	lastLogIndex, _ := r.log.LastIndexAndTerm()
 	firstLogIndex := r.log.FirstIndex()
@@ -192,6 +237,9 @@ func (r *RaftNode) HandleAppendEntries(ctx context.Context, req *consensuspb.App
 			if prevEntry.Term != req.PrevLogTerm {
 				conflictTerm := prevEntry.Term
 				firstIdxOfTerm := r.findFirstIndexOfTerm(conflictTerm)
+				if firstIdxOfTerm == 0 {
+					firstIdxOfTerm = req.PrevLogIndex
+				}
 				return &consensuspb.AppendEntriesResponse{
 					Term:          r.currentTerm,
 					Success:       false,
@@ -261,7 +309,7 @@ func (r *RaftNode) findFirstIndexOfTerm(term uint64) uint64 {
 			return idx
 		}
 	}
-	return firstIdx
+	return 0
 }
 
 func (r *RaftNode) findLastIndexOfTerm(term uint64) uint64 {

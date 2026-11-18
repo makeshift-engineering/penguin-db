@@ -3,7 +3,9 @@ package raft
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"math/rand"
 	"time"
 
 	consensuspb "github.com/makeshift-engineering/penguin-db/gen/go/consensus/v1"
@@ -24,12 +26,17 @@ func NewRaftNode(
 	initialTerm := raftLog.CurrentTerm()
 	initialVote := raftLog.VotedFor()
 	firstIdx := raftLog.FirstIndex()
-	var snapshotIdx uint64
-	if firstIdx > 1 {
+	snapshotIdx, snapshotTerm := raftLog.SnapshotMeta()
+	if snapshotIdx == 0 && firstIdx > 1 {
 		snapshotIdx = firstIdx - 1
 	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(cfg.NodeID))
+	seed := time.Now().UnixNano() ^ int64(h.Sum64())
+
 	node := &RaftNode{
 		cfg:               cfg,
+		rng:               rand.New(rand.NewSource(seed)),
 		log:               raftLog,
 		fsm:               fsm,
 		transport:         transport,
@@ -41,6 +48,7 @@ func NewRaftNode(
 		commitIndex:       snapshotIdx,
 		lastApplied:       snapshotIdx,
 		lastSnapshotIndex: snapshotIdx,
+		lastSnapshotTerm:  snapshotTerm,
 		votesGranted:      make(map[string]bool),
 		lastHeartbeatTime: time.Now(),
 		eventChan:         make(chan any, 1024),
@@ -83,9 +91,7 @@ func (r *RaftNode) Stop() error {
 	if r.electionTimer != nil {
 		r.electionTimer.Stop()
 	}
-	if r.heartbeatTicker != nil {
-		r.heartbeatTicker.Stop()
-	}
+	r.stopHeartbeatTicker()
 	r.mu.Unlock()
 	r.wg.Wait()
 
@@ -127,6 +133,10 @@ func (r *RaftNode) handleEvent(event any) {
 
 	switch e := event.(type) {
 	case electionTimeoutEvent:
+		if e.gen != r.electionTimerGen {
+			// Ignore stale election timeout queued before the timer was reset or stopped.
+			return
+		}
 		if r.role != RoleLeader {
 			slog.Warn("Election timeout triggered", "node", r.cfg.NodeID, "role", r.role.String(), "term", r.currentTerm)
 			r.startElection()

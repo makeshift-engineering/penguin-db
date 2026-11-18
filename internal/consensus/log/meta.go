@@ -14,15 +14,16 @@ const (
 )
 
 type MetaState struct {
-	CurrentTerm uint64 `json:"current_term"`
-	VotedFor    string `json:"voted_for"`
+	CurrentTerm   uint64 `json:"current_term"`
+	VotedFor      string `json:"voted_for"`
+	SnapshotIndex uint64 `json:"snapshot_index,omitempty"`
+	SnapshotTerm  uint64 `json:"snapshot_term,omitempty"`
 }
 
 type MetaStore struct {
-	mu      sync.RWMutex
-	dir     string
-	state   MetaState
-	fileDir string
+	mu    sync.RWMutex
+	dir   string
+	state MetaState
 }
 
 func NewMetaStore(dir string) (*MetaStore, error) {
@@ -79,8 +80,35 @@ func (m *MetaStore) Set(term uint64, votedFor string) error {
 	defer m.mu.Unlock()
 
 	newState := MetaState{
-		CurrentTerm: term,
-		VotedFor:    votedFor,
+		CurrentTerm:   term,
+		VotedFor:      votedFor,
+		SnapshotIndex: m.state.SnapshotIndex,
+		SnapshotTerm:  m.state.SnapshotTerm,
+	}
+
+	if err := m.saveAtomic(newState); err != nil {
+		return err
+	}
+
+	m.state = newState
+	return nil
+}
+
+func (m *MetaStore) GetSnapshotMeta() (uint64, uint64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.state.SnapshotIndex, m.state.SnapshotTerm
+}
+
+func (m *MetaStore) SetSnapshotMeta(index, term uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	newState := MetaState{
+		CurrentTerm:   m.state.CurrentTerm,
+		VotedFor:      m.state.VotedFor,
+		SnapshotIndex: index,
+		SnapshotTerm:  term,
 	}
 
 	if err := m.saveAtomic(newState); err != nil {
@@ -124,5 +152,18 @@ func (m *MetaStore) saveAtomic(state MetaState) error {
 	if err := os.Rename(tempPath, metaPath); err != nil {
 		return fmt.Errorf("failed to rename temp meta file to %s: %w", metaPath, err)
 	}
+	syncDir(m.dir)
 	return nil
+}
+
+// syncDir fsyncs the directory inode so renames and unlinks are durable on POSIX
+// filesystems (ext4, XFS, btrfs). Errors are ignored on platforms that do not
+// support syncing directory handles (e.g., Windows).
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }

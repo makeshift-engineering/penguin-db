@@ -159,9 +159,9 @@ func (f *LSMStateMachine) Restore(reader io.Reader) error {
 		return storage.ErrEngineClosed
 	}
 
-	const restoreBatchSize = 1000
-	batchOps := make([]storage.Op, 0, restoreBatchSize)
-
+	// Step 1: Parse and validate the entire snapshot stream before mutating the
+	// underlying engine so a corrupted payload cannot wipe existing state.
+	var restoredOps []storage.Op
 	var lenBuf [8]byte
 	for {
 		_, err := io.ReadFull(reader, lenBuf[:])
@@ -189,23 +189,51 @@ func (f *LSMStateMachine) Restore(reader io.Reader) error {
 			}
 		}
 
-		batchOps = append(batchOps, storage.Op{
+		restoredOps = append(restoredOps, storage.Op{
 			Type:  storage.OpPut,
 			Key:   key,
 			Value: value,
 		})
+	}
 
-		if len(batchOps) >= restoreBatchSize {
-			if err := f.engine.WriteBatch(context.Background(), batchOps); err != nil {
-				return fmt.Errorf("failed applying restore batch: %w", err)
-			}
-			batchOps = batchOps[:0]
+	const restoreBatchSize = 1000
+
+	// Step 2: Collect and delete all pre-existing keys in the engine so the restored
+	// state machine matches the snapshot exactly (no stale superset keys left behind).
+	iter, err := f.engine.Scan(nil)
+	if err != nil {
+		return fmt.Errorf("failed scanning existing engine state before restore: %w", err)
+	}
+	var deleteOps []storage.Op
+	for iter.Valid() {
+		k, _ := iter.Next()
+		keyCopy := make([]byte, len(k))
+		copy(keyCopy, k)
+		deleteOps = append(deleteOps, storage.Op{
+			Type: storage.OpDelete,
+			Key:  keyCopy,
+		})
+	}
+	iter.Close()
+
+	for start := 0; start < len(deleteOps); start += restoreBatchSize {
+		end := start + restoreBatchSize
+		if end > len(deleteOps) {
+			end = len(deleteOps)
+		}
+		if err := f.engine.WriteBatch(context.Background(), deleteOps[start:end]); err != nil {
+			return fmt.Errorf("failed clearing pre-existing keys during restore: %w", err)
 		}
 	}
 
-	if len(batchOps) > 0 {
-		if err := f.engine.WriteBatch(context.Background(), batchOps); err != nil {
-			return fmt.Errorf("failed applying final restore batch: %w", err)
+	// Step 3: Apply all validated snapshot entries in batches.
+	for start := 0; start < len(restoredOps); start += restoreBatchSize {
+		end := start + restoreBatchSize
+		if end > len(restoredOps) {
+			end = len(restoredOps)
+		}
+		if err := f.engine.WriteBatch(context.Background(), restoredOps[start:end]); err != nil {
+			return fmt.Errorf("failed applying restore batch: %w", err)
 		}
 	}
 

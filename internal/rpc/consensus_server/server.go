@@ -19,6 +19,8 @@ type ConsensusReceiver interface {
 	HandleInstallSnapshot(ctx context.Context, stream consensuspb.RaftService_InstallSnapshotServer) error
 }
 
+var _ consensuspb.RaftServiceServer = (*Server)(nil)
+
 type Server struct {
 	consensuspb.UnimplementedRaftServiceServer
 	receiver ConsensusReceiver
@@ -60,7 +62,7 @@ func (s *Server) AppendEntries(ctx context.Context, req *consensuspb.AppendEntri
 	return resp, nil
 }
 
-func (s *Server) HandleInstallSnapshot(stream consensuspb.RaftService_InstallSnapshotServer) error {
+func (s *Server) InstallSnapshot(stream consensuspb.RaftService_InstallSnapshotServer) error {
 	err := s.receiver.HandleInstallSnapshot(stream.Context(), stream)
 	if err != nil {
 		return mapConsensusError(err)

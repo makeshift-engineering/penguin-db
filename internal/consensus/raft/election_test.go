@@ -415,4 +415,143 @@ func TestElection_CandidateElectionTimeoutRetry(t *testing.T) {
 	}
 }
 
+// TestElection_PreVoteEpochAndLaggingVoter verifies BUG-10:
+// 1. Stale PreVote responses carrying an older reqTerm are ignored.
+// 2. Valid PreVote grants from a lagging follower (resp.Term < preCandidate.currentTerm)
+//    carrying the current round's reqTerm == currentTerm+1 are accepted so the cluster
+//    does not livelock.
+func TestElection_PreVoteEpochAndLaggingVoter(t *testing.T) {
+	cluster := newTestCluster(t, 3)
+	// Isolate all nodes so we can drive handleVoteResponse deterministically.
+	for _, id := range cluster.nodeIDs {
+		cluster.Disconnect(id)
+	}
 
+	node := cluster.nodes["node-1"]
+	node.mu.Lock()
+	node.currentTerm = 5
+	node.becomePreCandidate() // projectedTerm = 6
+
+	// 1. Stale PreVote response from an older round (reqTerm=5 != currentTerm+1=6) MUST be ignored.
+	node.handleVoteResponse(voteResponseEvent{
+		from:    "node-2",
+		reqTerm: 5,
+		resp: &consensuspb.RequestVoteResponse{
+			Term:        5,
+			VoteGranted: true,
+		},
+		isPreVote: true,
+	})
+	if node.role != RolePreCandidate || node.currentTerm != 5 {
+		node.mu.Unlock()
+		t.Fatalf("BUG-10: stale PreVote response caused premature transition: role=%s term=%d", node.role, node.currentTerm)
+	}
+
+	// 2. Valid PreVote grant from a lagging follower (resp.Term=3 < currentTerm=5,
+	//    but reqTerm=6 == currentTerm+1) MUST be accepted and advance to Candidate (term 6).
+	node.handleVoteResponse(voteResponseEvent{
+		from:    "node-2",
+		reqTerm: 6,
+		resp: &consensuspb.RequestVoteResponse{
+			Term:        3,
+			VoteGranted: true,
+		},
+		isPreVote: true,
+	})
+	roleAfter := node.role
+	termAfter := node.currentTerm
+	node.mu.Unlock()
+
+	if roleAfter != RoleCandidate || termAfter != 6 {
+		t.Fatalf("BUG-10: valid PreVote from lagging follower was rejected: role=%s term=%d (want Candidate, term 6)", roleAfter, termAfter)
+	}
+}
+
+// TestElection_StaleTimeoutIgnoredAndHigherTermVoteSafety verifies BUG-17 and BUG-19:
+// 1. Stale electionTimeoutEvent with an outdated generation is ignored after timer reset.
+// 2. A voter rejects a second candidate in the same term, but clears votedFor and grants
+//    the vote on a strictly higher term.
+// 3. An active leader rejects PreVote requests even if its lastHeartbeatTime is old.
+func TestElection_StaleTimeoutIgnoredAndHigherTermVoteSafety(t *testing.T) {
+	cluster := newTestCluster(t, 3)
+	leaderID := cluster.WaitLeader(2 * time.Second)
+	leader := cluster.nodes[leaderID]
+
+	var followerID string
+	for _, id := range cluster.nodeIDs {
+		if id != leaderID {
+			followerID = id
+			break
+		}
+	}
+
+	// Disconnect all nodes to test state transitions deterministically.
+	for _, id := range cluster.nodeIDs {
+		cluster.Disconnect(id)
+	}
+
+	// 1. Stale electionTimeoutEvent must be ignored.
+	follower := cluster.nodes[followerID]
+	follower.mu.Lock()
+	follower.becomeFollower(follower.currentTerm, leaderID)
+	oldGen := follower.electionTimerGen
+	follower.resetElectionTimer() // advances electionTimerGen
+	follower.mu.Unlock()
+
+	follower.handleEvent(electionTimeoutEvent{gen: oldGen})
+	if follower.Status().Role != RoleFollower {
+		t.Fatalf("BUG-19: stale election timeout triggered election, role=%s", follower.Status().Role)
+	}
+
+	// 2. Same-term double vote rejected; higher-term vote granted.
+	curTerm := follower.CurrentTerm()
+	voteA := &consensuspb.RequestVoteRequest{
+		Term:         curTerm + 1,
+		CandidateId:  "cand-A",
+		LastLogIndex: 100,
+		LastLogTerm:  curTerm + 1,
+	}
+	respA, err := follower.HandleRequestVote(context.Background(), voteA)
+	if err != nil || !respA.VoteGranted {
+		t.Fatalf("expected vote grant for cand-A, got resp=%+v err=%v", respA, err)
+	}
+
+	voteB := &consensuspb.RequestVoteRequest{
+		Term:         curTerm + 1,
+		CandidateId:  "cand-B",
+		LastLogIndex: 100,
+		LastLogTerm:  curTerm + 1,
+	}
+	respB, err := follower.HandleRequestVote(context.Background(), voteB)
+	if err != nil || respB.VoteGranted {
+		t.Fatalf("BUG-17: expected double-vote rejection for cand-B in same term, got resp=%+v err=%v", respB, err)
+	}
+
+	voteBHigher := &consensuspb.RequestVoteRequest{
+		Term:         curTerm + 2,
+		CandidateId:  "cand-B",
+		LastLogIndex: 100,
+		LastLogTerm:  curTerm + 2,
+	}
+	respBHigher, err := follower.HandleRequestVote(context.Background(), voteBHigher)
+	if err != nil || !respBHigher.VoteGranted {
+		t.Fatalf("expected vote grant for cand-B on higher term, got resp=%+v err=%v", respBHigher, err)
+	}
+
+	// 3. Active leader rejects PreVote even with stale lastHeartbeatTime.
+	leader.mu.Lock()
+	leader.lastHeartbeatTime = time.Now().Add(-10 * time.Second)
+	leaderTerm := leader.currentTerm
+	leader.mu.Unlock()
+
+	preResp, err := leader.HandleRequestVote(context.Background(), &consensuspb.RequestVoteRequest{
+		Term:         leaderTerm + 1,
+		CandidateId:  followerID,
+		LastLogIndex: 100,
+		LastLogTerm:  leaderTerm + 1,
+		IsPreVote:    true,
+	})
+	if err != nil || preResp.VoteGranted {
+		t.Fatalf("expected active leader to reject PreVote, got resp=%+v err=%v", preResp, err)
+	}
+}

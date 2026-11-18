@@ -2,7 +2,9 @@ package raft
 
 import (
 	"fmt"
+	"math/rand"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	consensuspb "github.com/makeshift-engineering/penguin-db/gen/go/consensus/v1"
@@ -35,11 +37,14 @@ func (r Role) String() string {
 	}
 }
 
-type electionTimeoutEvent struct{}
+type electionTimeoutEvent struct {
+	gen uint64
+}
 type heartbeatTickEvent struct{}
 
 type voteResponseEvent struct {
 	from      string
+	reqTerm   uint64
 	resp      *consensuspb.RequestVoteResponse
 	isPreVote bool
 }
@@ -66,8 +71,9 @@ type NodeStatus struct {
 }
 
 type RaftNode struct {
-	mu  sync.RWMutex
-	cfg *config.RaftConfig
+	applyMu sync.Mutex // serializes FSM apply, snapshot capture, and snapshot install (lock order: applyMu -> mu)
+	mu      sync.RWMutex
+	cfg     *config.RaftConfig
 
 	currentTerm uint64
 	votedFor    string
@@ -78,8 +84,9 @@ type RaftNode struct {
 	commitIndex uint64
 	lastApplied uint64
 
-	lastSnapshotIndex uint64
-	lastSnapshotTerm  uint64
+	lastSnapshotIndex  uint64
+	lastSnapshotTerm   uint64
+	snapshotInProgress atomic.Bool
 
 	fsm         statemachine.StateMachine
 	transport   Transport
@@ -88,7 +95,10 @@ type RaftNode struct {
 	votesGranted      map[string]bool
 	lastHeartbeatTime time.Time
 	electionTimer     *time.Timer
+	electionTimerGen  uint64
 	heartbeatTicker   *time.Ticker
+	heartbeatStopChan chan struct{}
+	rng               *rand.Rand
 
 	eventChan chan any
 	applyChan chan struct{}

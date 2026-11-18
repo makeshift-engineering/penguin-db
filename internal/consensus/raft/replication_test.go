@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -208,6 +209,14 @@ func TestReplication_Figure8_PreviousTermCommitRule(t *testing.T) {
 	leaderID := cluster.WaitLeader(2 * time.Second)
 	leader := cluster.nodes[leaderID]
 
+	var followerID string
+	for _, id := range cluster.nodeIDs {
+		if id != leaderID {
+			followerID = id
+			break
+		}
+	}
+
 	// Advance leader to term 2 artificially.
 	leader.mu.Lock()
 	leader.currentTerm = 2
@@ -224,8 +233,8 @@ func TestReplication_Figure8_PreviousTermCommitRule(t *testing.T) {
 		t.Fatalf("failed appending term 1 entry: %v", err)
 	}
 
-	// Simulate peer-2 also storing entry 2 with term 1, achieving a majority quorum.
-	leader.peerTracker.UpdateProgress("node-2", 2)
+	// Simulate a follower also storing entry 2 with term 1, achieving a majority quorum.
+	leader.peerTracker.UpdateProgress(followerID, 2)
 
 	// Call advanceCommitIndex while entry at quorum match has Term 1 (previous term).
 	leader.mu.Lock()
@@ -250,8 +259,8 @@ func TestReplication_Figure8_PreviousTermCommitRule(t *testing.T) {
 		t.Fatalf("failed appending term 2 entry: %v", err)
 	}
 
-	// Replicate index 3 to peer-2, achieving quorum for the current term entry.
-	leader.peerTracker.UpdateProgress("node-2", 3)
+	// Replicate index 3 to the follower, achieving quorum for the current term entry.
+	leader.peerTracker.UpdateProgress(followerID, 3)
 
 	leader.mu.Lock()
 	leader.advanceCommitIndex()
@@ -360,4 +369,106 @@ func TestReplication_LeaderStepDownDrainsProposals(t *testing.T) {
 	}
 }
 
+// TestReplication_FindFirstIndexOfTerm_ReturnsZeroWhenNotFound verifies BUG-5:
+// findFirstIndexOfTerm returns 0 when the requested term does not exist in the log.
+func TestReplication_FindFirstIndexOfTerm_ReturnsZeroWhenNotFound(t *testing.T) {
+	cluster := newTestCluster(t, 1)
+	leaderID := cluster.WaitLeader(2 * time.Second)
+	leader := cluster.nodes[leaderID]
 
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := cluster.Propose(ctx, leaderID, "k1", "v1"); err != nil {
+		t.Fatalf("Propose failed: %v", err)
+	}
+
+	leader.mu.RLock()
+	curTerm := leader.currentTerm
+	missing := leader.findFirstIndexOfTerm(curTerm + 99)
+	found := leader.findFirstIndexOfTerm(curTerm)
+	leader.mu.RUnlock()
+
+	if missing != 0 {
+		t.Fatalf("BUG-5: expected findFirstIndexOfTerm for absent term to return 0, got %d", missing)
+	}
+	if found == 0 {
+		t.Fatalf("expected findFirstIndexOfTerm for present term %d to return > 0", curTerm)
+	}
+}
+
+// TestReplication_ClampMatchIndexOnSuccess verifies BUG-6: handleAppendResponse clamps
+// follower-reported MatchIndex to req.PrevLogIndex + entriesSent and clears InFlight.
+func TestReplication_ClampMatchIndexOnSuccess(t *testing.T) {
+	cluster := newTestCluster(t, 3)
+	leaderID := cluster.WaitLeader(2 * time.Second)
+	leader := cluster.nodes[leaderID]
+
+	var peerID string
+	for _, id := range cluster.nodeIDs {
+		if id != leaderID {
+			peerID = id
+			break
+		}
+	}
+
+	// Disconnect peers so we can drive handleAppendResponse deterministically.
+	cluster.Disconnect(peerID)
+
+	leader.mu.Lock()
+	curTerm := leader.currentTerm
+	leader.peerTracker.SetInFlight(peerID, true)
+	req := &consensuspb.AppendEntriesRequest{
+		Term:         curTerm,
+		LeaderId:     leaderID,
+		PrevLogIndex: 1,
+		PrevLogTerm:  curTerm,
+	}
+	inflatedResp := &consensuspb.AppendEntriesResponse{
+		Term:       curTerm,
+		Success:    true,
+		MatchIndex: 99999, // bogus inflated value
+	}
+	leader.handleAppendResponse(appendResponseEvent{
+		from:        peerID,
+		req:         req,
+		resp:        inflatedResp,
+		entriesSent: 0,
+	})
+	peer, _ := leader.peerTracker.GetPeer(peerID)
+	leader.mu.Unlock()
+
+	if peer.MatchIndex > 1 {
+		t.Fatalf("BUG-6: expected MatchIndex clamped to <= 1, got %d", peer.MatchIndex)
+	}
+	if peer.InFlight {
+		t.Fatalf("BUG-6: expected peer.InFlight to be false after handleAppendResponse")
+	}
+}
+
+// TestReplication_HeartbeatTickerNoGoroutineLeak verifies BUG-9: repeated
+// startHeartbeatTicker / stopHeartbeatTicker cycles cleanly terminate prior goroutines.
+func TestReplication_HeartbeatTickerNoGoroutineLeak(t *testing.T) {
+	cluster := newTestCluster(t, 1)
+	leaderID := cluster.WaitLeader(2 * time.Second)
+	leader := cluster.nodes[leaderID]
+
+	// Allow runtime to settle.
+	time.Sleep(30 * time.Millisecond)
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 30; i++ {
+		leader.mu.Lock()
+		leader.startHeartbeatTicker()
+		leader.stopHeartbeatTicker()
+		leader.mu.Unlock()
+	}
+
+	// Give exited goroutines a moment to finish scheduling.
+	time.Sleep(50 * time.Millisecond)
+	after := runtime.NumGoroutine()
+
+	// Allow small slack for unrelated runtime goroutines, but 30 leaked goroutines would fail decisively.
+	if after-before > 5 {
+		t.Fatalf("BUG-9: heartbeat ticker leaked goroutines: before=%d after=%d (delta=%d)", before, after, after-before)
+	}
+}
