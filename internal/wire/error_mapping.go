@@ -267,8 +267,16 @@ func execErrToWireError(err error) *WireError {
 			we.Code = diagCodeToSQLSTATE(code)
 			we.Message = fmt.Sprintf("[E%d] %s", int(code), executor.CleanErrorMessage(err))
 		} else {
-			we.Code = "XX000" // internal_error
 			we.Message = sanitiseInternalError(err)
+			switch we.Message {
+			case "storage server unavailable":
+				// Retryable outage of the backing store, distinct from a server bug.
+				we.Code = "08006" // connection_failure
+			case "invalid argument":
+				we.Code = "22023" // invalid_parameter_value
+			default:
+				we.Code = "XX000" // internal_error
+			}
 		}
 	}
 
