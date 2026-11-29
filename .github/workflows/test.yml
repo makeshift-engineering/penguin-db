@@ -12,6 +12,21 @@ jobs:
     name: Run Tests
     runs-on: ubuntu-latest
 
+    # Live PostgreSQL reference for the differential SQL tests in tests/.
+    # Keep the major version in step with defaultPGImage in tests/common_test.go.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
     steps:
       - uses: actions/checkout@v6
 
@@ -30,6 +45,9 @@ jobs:
         working-directory: proto
 
       - name: Run tests
+        env:
+          PENGUIN_PG_DSN: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          PENGUIN_PG_REQUIRED: "1"
         run: go test -v -race -count=1 ./... 2>&1 | tee test_output.txt
 
       - name: List failed tests

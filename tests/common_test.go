@@ -4,16 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -31,6 +39,8 @@ type QueryResult struct {
 	CommandTag string
 	Rows       [][]string
 	Err        error
+	// SQLState is the SQLSTATE code of Err, when the server reported one.
+	SQLState string
 }
 
 // setupIntegrationServer initializes a real LSM Storage Engine, a real gRPC StorageServer daemon,
@@ -227,6 +237,7 @@ func sendQuery(conn net.Conn, sql string) ([]QueryResult, error) {
 
 		case wire.MessageErrorResponse:
 			currentResult.Err = fmt.Errorf("server error payload: %s", string(pData))
+			currentResult.SQLState = errorField(pData, 'C')
 
 		case wire.MessageReadyForQuery:
 			if currentResult.Err != nil || currentResult.CommandTag != "" {
@@ -235,6 +246,23 @@ func sendQuery(conn net.Conn, sql string) ([]QueryResult, error) {
 			return results, nil
 		}
 	}
+}
+
+// errorField returns the value of one field of an ErrorResponse payload, which
+// is a list of (type byte, NUL terminated string) pairs ending in a NUL byte.
+func errorField(payload []byte, field byte) string {
+	for len(payload) > 1 && payload[0] != 0 {
+		typ := payload[0]
+		end := bytes.IndexByte(payload[1:], 0)
+		if end < 0 {
+			return ""
+		}
+		if typ == field {
+			return string(payload[1 : 1+end])
+		}
+		payload = payload[end+2:]
+	}
+	return ""
 }
 
 func readInt32Helper(r io.Reader) (int32, error) {
@@ -300,8 +328,20 @@ func SplitSQLStatements(content string) []string {
 	return stmts
 }
 
-// loadAndExecuteFixture loads an SQL fixture file from testdata/sql and executes all setup statements against the server.
-func loadAndExecuteFixture(t *testing.T, conn net.Conn, fixtureName string) {
+// rewriteMetaCommand turns a psql \c (or \connect) meta command into the
+// equivalent USE statement; other statements are returned unchanged.
+func rewriteMetaCommand(stmt string) string {
+	fields := strings.Fields(stmt)
+	if len(fields) >= 2 && (strings.EqualFold(fields[0], "\\c") || strings.EqualFold(fields[0], "\\connect")) {
+		return fmt.Sprintf("USE %s;", strings.TrimRight(fields[1], ";"))
+	}
+	return stmt
+}
+
+// loadAndExecuteFixture runs every statement of an SQL fixture from testdata/sql
+// against penguin. When ref is not nil each statement also runs on the
+// PostgreSQL reference and any difference in outcome is reported.
+func loadAndExecuteFixture(t *testing.T, conn net.Conn, ref *pgSession, fixtureName string) {
 	t.Helper()
 
 	fixturePath := filepath.Join("testdata", "sql", fixtureName)
@@ -310,52 +350,435 @@ func loadAndExecuteFixture(t *testing.T, conn net.Conn, fixtureName string) {
 		t.Fatalf("failed to read SQL fixture %s: %v", fixturePath, err)
 	}
 
-	stmts := SplitSQLStatements(string(contentBytes))
-	for _, stmt := range stmts {
-		query := stmt
-		trimmed := strings.TrimSpace(query)
-		if strings.HasPrefix(strings.ToLower(trimmed), "\\c ") || strings.HasPrefix(strings.ToLower(trimmed), "\\connect ") {
-			parts := strings.Fields(trimmed)
-			if len(parts) >= 2 {
-				db := strings.TrimRight(parts[1], ";")
-				query = fmt.Sprintf("USE %s;", db)
-			}
-		}
+	for _, stmt := range SplitSQLStatements(string(contentBytes)) {
+		query := rewriteMetaCommand(stmt)
 
-		res, err := sendQuery(conn, query)
+		got, err := sendQuery(conn, query)
 		if err != nil {
 			t.Fatalf("fixture %s: network execution failed for statement %q: %v", fixtureName, query, err)
 		}
-		for _, r := range res {
+		for _, r := range got {
 			if r.Err != nil {
 				t.Fatalf("fixture %s: SQL execution error for statement %q: %v", fixtureName, query, r.Err)
 			}
 		}
+
+		if ref == nil {
+			continue
+		}
+		want, err := ref.exec(query)
+		if err != nil {
+			t.Fatalf("fixture %s: PostgreSQL reference failed for statement %q: %v", fixtureName, query, err)
+		}
+		if useDBPattern.MatchString(query) {
+			// USE has no PostgreSQL counterpart; the reference reconnects instead.
+			if want[0].Err != nil {
+				t.Fatalf("fixture %s: PostgreSQL reference could not switch database: %v", fixtureName, want[0].Err)
+			}
+			continue
+		}
+		if diff := diffStatement(query, got, want); diff != "" {
+			t.Errorf("fixture %s: statement %q diverges from PostgreSQL\n%s", fixtureName, query, diff)
+		}
 	}
 }
 
-// assertRowsEqual asserts that the actual query result rows match the expected result rows exactly,
-// verifying row count, column count, and cell values in explicit order without sorting.
-func assertRowsEqual(t *testing.T, actual, expected [][]string) {
+// PostgreSQL reference for differential testing.
+//
+// Penguin results are compared against a live PostgreSQL server rather than
+// against stored expected output. The server is chosen as follows:
+//
+//  1. PENGUIN_PG_DSN (a postgres:// URL or keyword/value string) names an
+//     existing server. CI uses this with a service container.
+//  2. Otherwise a throwaway container is started with docker, using the image
+//     in PENGUIN_PG_IMAGE or defaultPGImage, and removed when the test binary
+//     exits. This step is skipped in -short mode.
+//  3. Otherwise comparisons are skipped, or fail if PENGUIN_PG_REQUIRED is set.
+const (
+	envPGDSN       = "PENGUIN_PG_DSN"
+	envPGImage     = "PENGUIN_PG_IMAGE"
+	envPGRequired  = "PENGUIN_PG_REQUIRED"
+	defaultPGImage = "postgres:18-alpine"
+
+	// refDBPrefix namespaces databases created on the reference, so fixtures
+	// never drop a database that already existed on a shared server.
+	refDBPrefix = "penguin_ref_"
+
+	// containerLabel marks containers started here. A container leaked by a
+	// killed test run can be removed with:
+	// docker rm -f $(docker ps -q --filter label=penguin-db.pgref)
+	containerLabel = "penguin-db.pgref"
+)
+
+type pgReference struct {
+	cfg  *pgconn.Config
+	stop func()
+}
+
+var (
+	pgRefOnce sync.Once
+	pgRef     *pgReference
+	pgRefErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if pgRef != nil && pgRef.stop != nil {
+		pgRef.stop()
+	}
+	os.Exit(code)
+}
+
+// postgresReference returns the shared reference server, provisioning it on
+// first use. When none is available it returns nil and the reason, unless
+// PENGUIN_PG_REQUIRED is set, in which case the test fails.
+func postgresReference(t *testing.T) (*pgReference, string) {
 	t.Helper()
+	pgRefOnce.Do(func() { pgRef, pgRefErr = provisionPostgres() })
+	if pgRefErr != nil {
+		if os.Getenv(envPGRequired) != "" {
+			t.Fatalf("PostgreSQL reference required by %s but unavailable: %v", envPGRequired, pgRefErr)
+		}
+		return nil, pgRefErr.Error()
+	}
+	return pgRef, ""
+}
 
-	if len(actual) != len(expected) {
-		t.Fatalf("row count mismatch: got %d rows, expected %d rows\nactual rows:\n%+v\nexpected rows:\n%+v",
-			len(actual), len(expected), actual, expected)
+func provisionPostgres() (*pgReference, error) {
+	if dsn := os.Getenv(envPGDSN); dsn != "" {
+		cfg, err := pgconn.ParseConfig(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", envPGDSN, err)
+		}
+		if err := waitForPostgres(cfg, 30*time.Second); err != nil {
+			return nil, err
+		}
+		return &pgReference{cfg: cfg}, nil
+	}
+	if testing.Short() {
+		return nil, fmt.Errorf("-short does not start a PostgreSQL container and %s is not set", envPGDSN)
+	}
+	return startPostgresContainer()
+}
+
+func startPostgresContainer() (*pgReference, error) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return nil, fmt.Errorf("docker is not installed and %s is not set", envPGDSN)
+	}
+	image := os.Getenv(envPGImage)
+	if image == "" {
+		image = defaultPGImage
 	}
 
-	for r := range expected {
-		if len(actual[r]) != len(expected[r]) {
-			t.Fatalf("row %d column count mismatch: got %d columns, expected %d columns\ngot row: %+v\nexpected row: %+v",
-				r, len(actual[r]), len(expected[r]), actual[r], expected[r])
+	// Generous, because the first run may have to pull the image.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	out, err := runDocker(ctx, "run", "--detach", "--rm",
+		"--label", containerLabel,
+		"--env", "POSTGRES_HOST_AUTH_METHOD=trust",
+		"--publish", "127.0.0.1::5432",
+		image,
+		// Durability does not matter for a throwaway reference; speed does.
+		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(out)
+	stop := func() { _, _ = runDocker(context.Background(), "rm", "--force", id) }
+
+	out, err = runDocker(ctx, "port", id, "5432/tcp")
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	addr, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	cfg, err := pgconn.ParseConfig("postgres://postgres@" + strings.TrimSpace(addr) + "/postgres?sslmode=disable")
+	if err != nil {
+		stop()
+		return nil, fmt.Errorf("container address %q: %w", addr, err)
+	}
+	if err := waitForPostgres(cfg, time.Minute); err != nil {
+		stop()
+		return nil, err
+	}
+	return &pgReference{cfg: cfg, stop: stop}, nil
+}
+
+func runDocker(ctx context.Context, args ...string) (string, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// waitForPostgres retries connecting until the server accepts connections.
+// Errors other than "still starting up" are returned immediately.
+func waitForPostgres(cfg *pgconn.Config, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		conn, err := pgconn.ConnectConfig(ctx, cfg.Copy())
+		cancel()
+		if err == nil {
+			return conn.Close(context.Background())
 		}
-		for c := range expected[r] {
-			if actual[r][c] != expected[r][c] {
-				t.Fatalf("row %d column %d value mismatch: got %q, expected %q\ngot row: %+v\nexpected row: %+v",
-					r, c, actual[r][c], expected[r][c], actual[r], expected[r])
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code != "57P03" {
+			return fmt.Errorf("PostgreSQL reference rejected connection: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("PostgreSQL reference at %s:%d not ready after %s: %w", cfg.Host, cfg.Port, timeout, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func (r *pgReference) connect(database string) (*pgconn.PgConn, error) {
+	cfg := r.cfg.Copy()
+	cfg.Database = database
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return pgconn.ConnectConfig(ctx, cfg)
+}
+
+// pgSession mirrors one penguin client session on the reference server. USE
+// switches database by reconnecting, and database names get refDBPrefix.
+// Databases it creates are dropped when the test finishes.
+type pgSession struct {
+	t       *testing.T
+	ref     *pgReference
+	conn    *pgconn.PgConn
+	created []string
+}
+
+func (r *pgReference) newSession(t *testing.T) *pgSession {
+	t.Helper()
+	conn, err := r.connect(r.cfg.Database)
+	if err != nil {
+		t.Fatalf("failed to connect to PostgreSQL reference: %v", err)
+	}
+	s := &pgSession{t: t, ref: r, conn: conn}
+	t.Cleanup(s.close)
+	return s
+}
+
+func (s *pgSession) close() {
+	ctx := context.Background()
+	_ = s.conn.Close(ctx)
+	if len(s.created) == 0 {
+		return
+	}
+	admin, err := s.ref.connect(s.ref.cfg.Database)
+	if err != nil {
+		s.t.Logf("PostgreSQL reference cleanup: %v", err)
+		return
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	for _, name := range s.created {
+		if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgIdent(name)+" WITH (FORCE)").ReadAll(); err != nil {
+			s.t.Logf("PostgreSQL reference cleanup of %s: %v", name, err)
+		}
+	}
+}
+
+var (
+	useDBPattern   = regexp.MustCompile(`(?i)^\s*USE\s+(\w+)\s*;?\s*$`)
+	dbDDLPattern   = regexp.MustCompile(`(?i)^\s*(CREATE|DROP)\s+DATABASE\s+(IF\s+EXISTS\s+)?(\w+)\s*;?\s*$`)
+	orderByPattern = regexp.MustCompile(`(?i)\bORDER\s+BY\b`)
+)
+
+// exec runs one statement on the reference, translating penguin's database
+// level statements into their PostgreSQL equivalents. The error is only set
+// for transport failures; SQL errors are returned in the results.
+func (s *pgSession) exec(sql string) ([]QueryResult, error) {
+	if m := useDBPattern.FindStringSubmatch(sql); m != nil {
+		conn, err := s.ref.connect(refDBPrefix + strings.ToLower(m[1]))
+		if err != nil {
+			return fromPGResults(nil, err)
+		}
+		_ = s.conn.Close(context.Background())
+		s.conn = conn
+		return []QueryResult{{CommandTag: "USE"}}, nil
+	}
+
+	created := ""
+	if m := dbDDLPattern.FindStringSubmatch(sql); m != nil {
+		name := refDBPrefix + strings.ToLower(m[3])
+		if strings.EqualFold(m[1], "CREATE") {
+			// C collation orders text by bytes, like penguin does.
+			sql = "CREATE DATABASE " + pgIdent(name) + " TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
+			created = name
+		} else {
+			sql = "DROP DATABASE " + m[2] + pgIdent(name) + " WITH (FORCE)"
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	results, err := fromPGResults(s.conn.Exec(ctx, sql).ReadAll())
+	if err == nil && created != "" && results[len(results)-1].Err == nil {
+		s.created = append(s.created, created)
+	}
+	return results, err
+}
+
+// fromPGResults converts pgconn results to the shape sendQuery produces, so
+// both sides can be compared directly.
+func fromPGResults(results []*pgconn.Result, err error) ([]QueryResult, error) {
+	out := make([]QueryResult, 0, len(results)+1)
+	for _, r := range results {
+		qr := QueryResult{CommandTag: r.CommandTag.String(), Err: r.Err}
+		for _, row := range r.Rows {
+			cells := make([]string, len(row))
+			for i, v := range row {
+				if v == nil {
+					cells[i] = "NULL"
+				} else {
+					cells[i] = string(v)
+				}
 			}
+			qr.Rows = append(qr.Rows, cells)
+		}
+		out = append(out, qr)
+	}
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) {
+			return nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].Err == nil {
+			out = append(out, QueryResult{Err: err})
 		}
 	}
+	for i := range out {
+		var pgErr *pgconn.PgError
+		if errors.As(out[i].Err, &pgErr) {
+			out[i].SQLState = pgErr.Code
+		}
+	}
+	return out, nil
+}
+
+func pgIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// diffStatement compares penguin's results for one query string with the
+// reference results. It describes the first divergence, or returns "".
+func diffStatement(query string, got, want []QueryResult) string {
+	if len(got) != len(want) {
+		return fmt.Sprintf("result count: penguin returned %d, PostgreSQL returned %d", len(got), len(want))
+	}
+	for i := range want {
+		if diff := diffResult(query, got[i], want[i]); diff != "" {
+			if len(want) > 1 {
+				diff = fmt.Sprintf("statement %d: %s", i+1, diff)
+			}
+			return diff
+		}
+	}
+	return ""
+}
+
+func diffResult(query string, got, want QueryResult) string {
+	switch {
+	case got.Err != nil && want.Err != nil:
+		if got.SQLState != want.SQLState {
+			return fmt.Sprintf("both failed, with different SQLSTATE: penguin %s, PostgreSQL %s\npenguin:    %v\nPostgreSQL: %v",
+				got.SQLState, want.SQLState, got.Err, want.Err)
+		}
+		return ""
+	case got.Err != nil:
+		return fmt.Sprintf("penguin failed but PostgreSQL succeeded (%s)\npenguin: %v", want.CommandTag, got.Err)
+	case want.Err != nil:
+		return fmt.Sprintf("PostgreSQL failed with SQLSTATE %s but penguin succeeded (%s)\nPostgreSQL: %v",
+			want.SQLState, got.CommandTag, want.Err)
+	}
+	if diff := diffRows(got.Rows, want.Rows, orderByPattern.MatchString(query)); diff != "" {
+		return diff
+	}
+	if got.CommandTag != want.CommandTag {
+		return fmt.Sprintf("command tag: penguin %q, PostgreSQL %q", got.CommandTag, want.CommandTag)
+	}
+	return ""
+}
+
+// diffRows compares result rows. Without ORDER BY the row order is undefined,
+// so both sides are sorted before comparing.
+func diffRows(got, want [][]string, ordered bool) string {
+	if !ordered {
+		got, want = sortedRows(got), sortedRows(want)
+	}
+	at := firstRowMismatch(got, want)
+	if at < 0 {
+		return ""
+	}
+	msg := fmt.Sprintf("rows differ, first at row %d", at+1)
+	if ordered && firstRowMismatch(sortedRows(got), sortedRows(want)) < 0 {
+		msg = "same rows in a different order; the ORDER BY is probably not total, add a tiebreaker column"
+	}
+	return fmt.Sprintf("%s\npenguin (%d rows):\n%sPostgreSQL (%d rows):\n%s",
+		msg, len(got), formatRows(got, at), len(want), formatRows(want, at))
+}
+
+func sortedRows(rows [][]string) [][]string {
+	out := slices.Clone(rows)
+	slices.SortFunc(out, slices.Compare[[]string])
+	return out
+}
+
+func firstRowMismatch(got, want [][]string) int {
+	for i := range max(len(got), len(want)) {
+		if i >= len(got) || i >= len(want) || !slices.EqualFunc(got[i], want[i], cellsEqual) {
+			return i
+		}
+	}
+	return -1
+}
+
+// cellsEqual compares two text format values. Numbers compare by value with a
+// tight relative tolerance, so representation differences such as numeric
+// "120.00" against float "120", or rounding in the last digit, still match,
+// while single precision drift (around 1e-7) is reported.
+func cellsEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, errX := strconv.ParseFloat(a, 64)
+	y, errY := strconv.ParseFloat(b, 64)
+	if errX != nil || errY != nil {
+		return false
+	}
+	return math.Abs(x-y) <= 1e-12*math.Max(math.Abs(x), math.Abs(y))
+}
+
+// formatRows renders a window of rows around index mark, which is flagged.
+func formatRows(rows [][]string, mark int) string {
+	if len(rows) == 0 {
+		return "    (no rows)\n"
+	}
+	var b strings.Builder
+	start := max(0, mark-2)
+	end := min(len(rows), start+12)
+	if start > 0 {
+		fmt.Fprintf(&b, "    ... %d rows before\n", start)
+	}
+	for i := start; i < end; i++ {
+		flag := "  "
+		if i == mark {
+			flag = "> "
+		}
+		fmt.Fprintf(&b, "  %s%3d | %s\n", flag, i+1, strings.Join(rows[i], " | "))
+	}
+	if end < len(rows) {
+		fmt.Fprintf(&b, "    ... %d rows after\n", len(rows)-end)
+	}
+	return b.String()
 }
 
 func TestSplitSQLStatements(t *testing.T) {
@@ -407,5 +830,135 @@ func TestSplitSQLStatements(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDiffStatement(t *testing.T) {
+	ok := func(tag string, rows ...[]string) []QueryResult {
+		return []QueryResult{{CommandTag: tag, Rows: rows}}
+	}
+	fail := func(state string) []QueryResult {
+		return []QueryResult{{Err: errors.New("boom " + state), SQLState: state}}
+	}
+	tests := []struct {
+		name     string
+		query    string
+		got      []QueryResult
+		want     []QueryResult
+		wantDiff string
+	}{
+		{
+			name:  "identical",
+			query: "SELECT a FROM t ORDER BY a;",
+			got:   ok("SELECT 2", []string{"1"}, []string{"2"}),
+			want:  ok("SELECT 2", []string{"1"}, []string{"2"}),
+		},
+		{
+			name:  "row order ignored without order by",
+			query: "SELECT a FROM t;",
+			got:   ok("SELECT 2", []string{"2"}, []string{"1"}),
+			want:  ok("SELECT 2", []string{"1"}, []string{"2"}),
+		},
+		{
+			name:     "row order checked with order by",
+			query:    "SELECT a FROM t ORDER BY b;",
+			got:      ok("SELECT 2", []string{"2"}, []string{"1"}),
+			want:     ok("SELECT 2", []string{"1"}, []string{"2"}),
+			wantDiff: "same rows in a different order",
+		},
+		{
+			name:  "numeric representation differences match",
+			query: "SELECT a, b FROM t;",
+			got:   ok("SELECT 1", []string{"120", "35.421052631578945"}),
+			want:  ok("SELECT 1", []string{"120.00", "35.4210526315789474"}),
+		},
+		{
+			name:     "single precision drift is reported",
+			query:    "SELECT avg(p) FROM t;",
+			got:      ok("SELECT 1", []string{"89.43105265968724"}),
+			want:     ok("SELECT 1", []string{"89.43105263157895"}),
+			wantDiff: "rows differ, first at row 1",
+		},
+		{
+			name:     "missing row",
+			query:    "SELECT a FROM t;",
+			got:      ok("SELECT 1", []string{"1"}),
+			want:     ok("SELECT 2", []string{"1"}, []string{"2"}),
+			wantDiff: "rows differ, first at row 2",
+		},
+		{
+			name:     "text is compared exactly",
+			query:    "SELECT a FROM t;",
+			got:      ok("SELECT 1", []string{"abc"}),
+			want:     ok("SELECT 1", []string{"Abc"}),
+			wantDiff: "rows differ",
+		},
+		{
+			name:     "command tag",
+			query:    "UPDATE t SET a = 1;",
+			got:      ok("UPDATE 1"),
+			want:     ok("UPDATE 2"),
+			wantDiff: `command tag: penguin "UPDATE 1", PostgreSQL "UPDATE 2"`,
+		},
+		{
+			name:  "same SQLSTATE",
+			query: "SELECT * FROM missing;",
+			got:   fail("42P01"),
+			want:  fail("42P01"),
+		},
+		{
+			name:     "different SQLSTATE",
+			query:    "SELECT * FROM missing;",
+			got:      fail("42601"),
+			want:     fail("42P01"),
+			wantDiff: "different SQLSTATE: penguin 42601, PostgreSQL 42P01",
+		},
+		{
+			name:     "only penguin fails",
+			query:    "SELECT 1;",
+			got:      fail("XX000"),
+			want:     ok("SELECT 1", []string{"1"}),
+			wantDiff: "penguin failed but PostgreSQL succeeded",
+		},
+		{
+			name:     "only PostgreSQL fails",
+			query:    "SELECT 1 / 0;",
+			got:      ok("SELECT 1", []string{"0"}),
+			want:     fail("22012"),
+			wantDiff: "PostgreSQL failed with SQLSTATE 22012 but penguin succeeded",
+		},
+		{
+			name:     "result count",
+			query:    "SELECT 1; SELECT 2;",
+			got:      ok("SELECT 1", []string{"1"}),
+			want:     append(ok("SELECT 1", []string{"1"}), ok("SELECT 1", []string{"2"})...),
+			wantDiff: "result count: penguin returned 1, PostgreSQL returned 2",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			diff := diffStatement(tc.query, tc.got, tc.want)
+			if tc.wantDiff == "" && diff != "" {
+				t.Fatalf("expected no difference, got:\n%s", diff)
+			}
+			if !strings.Contains(diff, tc.wantDiff) || (tc.wantDiff != "" && diff == "") {
+				t.Fatalf("expected difference containing %q, got:\n%s", tc.wantDiff, diff)
+			}
+		})
+	}
+}
+
+func TestRewriteMetaCommand(t *testing.T) {
+	tests := map[string]string{
+		`\c test_db;`:          "USE test_db;",
+		`\connect other`:       "USE other;",
+		"SELECT 1;":            "SELECT 1;",
+		`\c`:                   `\c`,
+		"CREATE DATABASE a_b;": "CREATE DATABASE a_b;",
+	}
+	for in, want := range tests {
+		if got := rewriteMetaCommand(in); got != want {
+			t.Errorf("rewriteMetaCommand(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

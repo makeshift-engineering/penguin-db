@@ -120,3 +120,39 @@ To stop the server without risking data corruption, send a `SIGINT` (Ctrl+C) or 
 3. Dispose of all active snapshots.
 4. Flush the current active Memtable skip list to a Level 0 SSTable.
 5. Gracefully close open segment log writers and shutdown.
+
+---
+
+## 4. Integration Tests and PostgreSQL Comparison
+
+The SQL integration tests in `tests/` boot a real storage engine, gRPC storage server and wire server, then talk to them over TCP.
+
+`TestSQLRegression` is a differential test: it loads each fixture in `tests/testdata/sql/` into penguin **and** into a live PostgreSQL server, runs every query on both, and compares the results. No expected output is stored in the repository; PostgreSQL is the oracle.
+
+How the comparison works:
+
+- Rows are compared in order when the query has an `ORDER BY`, and as a multiset otherwise.
+- Numbers are compared by value (`120` matches `120.00`) with a relative tolerance of 1e-12, so formatting differences pass but single precision drift does not.
+- When both sides fail, their SQLSTATE codes must match. Fixture statements (DDL and DML) are compared too, including command tags such as `INSERT 0 1`.
+- Each fixture gets its own database on the reference, named with a `penguin_ref_` prefix and created with `C` collation. It is dropped afterwards.
+
+Where the PostgreSQL reference comes from:
+
+| Setting | Behaviour |
+| --- | --- |
+| `PENGUIN_PG_DSN=postgres://user@host:port/db` | Use an existing server. CI does this with a service container. |
+| *(unset, Docker available)* | Start a throwaway `postgres:18-alpine` container, removed when the tests finish. Override the image with `PENGUIN_PG_IMAGE`. |
+| *(unset, no Docker, or `-short`)* | Queries run on penguin only and are reported as skipped. |
+| `PENGUIN_PG_REQUIRED=1` | Fail instead of skipping when no reference is available. |
+
+```bash
+# With Docker running, this is all you need:
+go test ./tests/ -run TestSQLRegression -v
+
+# Against an existing server:
+PENGUIN_PG_DSN=postgres://postgres@localhost:5432/postgres go test ./tests/
+```
+
+When penguin intentionally differs from PostgreSQL on a query, set `KnownDiff` on that case in `tests/sql_regression_test.go` with the reason. The case is then reported as skipped, and it fails as soon as penguin starts matching, so the entry gets removed.
+
+To add coverage, append a query to a scenario or add a new fixture and scenario. You never write expected output.
