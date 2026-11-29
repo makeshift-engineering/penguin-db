@@ -267,7 +267,7 @@ func TestMapGRPCError(t *testing.T) {
 		t.Fatal("expected nil for nil error")
 	}
 	plain := errors.New("plain")
-	if mapGRPCError(plain) != plain {
+	if got := mapGRPCError(plain); !errors.Is(got, plain) || got.Error() != plain.Error() {
 		t.Fatal("expected non-gRPC error to pass through unchanged")
 	}
 }

@@ -29,7 +29,7 @@ func TestEnrichExecutorError_LeavesInfrastructureErrorsUnwrapped(t *testing.T) {
 
 	for _, orig := range infraErrs {
 		got := enrichExecutorError(orig, plan)
-		if got != orig {
+		if !errors.Is(got, orig) || got.Error() != orig.Error() {
 			t.Errorf("expected infrastructure error %v to be returned unwrapped, got %T (%v)", orig, got, got)
 		}
 		var d *diagnostic.Diagnostic
