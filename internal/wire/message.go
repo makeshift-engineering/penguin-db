@@ -141,17 +141,17 @@ func encodeCommandComplete(tag string) []byte {
 // WireError holds all fields needed for a PostgreSQL ErrorResponse packet.
 // Only Severity, Code, and Message are required; the rest are optional.
 type WireError struct {
-	Severity string // S — "ERROR", "FATAL", "WARNING"
-	Code     string // C — SQLSTATE (e.g. "42601")
-	Message  string // M — primary human-readable message
-	Detail   string // D — optional elaboration (e.g. source snippet)
-	Hint     string // H — optional remediation suggestion
-	Position int    // P — 1-based character offset in query (0 = omit)
+	Severity string // S: "ERROR", "FATAL", "WARNING"
+	Code     string // C: SQLSTATE (e.g. "42601")
+	Message  string // M: primary human-readable message
+	Detail   string // D: optional elaboration (e.g. source snippet)
+	Hint     string // H: optional remediation suggestion
+	Position int    // P: 1-based character offset in query (0 = omit)
 }
 
 // encodeRichErrorResponse constructs a PostgreSQL ErrorResponse packet with
 // the full set of structured fields. Clients like psql render these
-// natively — in particular the Position field triggers psql's built-in
+// natively. In particular, the Position field triggers psql's built-in
 // caret display on the original query line.
 func encodeRichErrorResponse(e *WireError) []byte {
 	buf := newMessageBuffer()

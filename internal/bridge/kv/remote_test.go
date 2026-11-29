@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	storagepb "github.com/makeshift-engineering/penguin-db/gen/go/storage/v1"
 	"github.com/makeshift-engineering/penguin-db/internal/rpc/storage_server"
@@ -228,5 +231,43 @@ func TestRemoteKV_ScanEmpty(t *testing.T) {
 	key, val := iterator.Next()
 	if key != nil || val != nil {
 		t.Fatalf("expected Next() to return (nil, nil), got (%v, %v)", key, val)
+	}
+}
+
+func TestMapGRPCError(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         error
+		wantIs     error
+		wantPrefix string
+	}{
+		{"not found", status.Error(codes.NotFound, "missing"), ErrKeyNotFound, ""},
+		{"deadline", status.Error(codes.DeadlineExceeded, "slow"), context.DeadlineExceeded, ""},
+		{"canceled", status.Error(codes.Canceled, "bye"), context.Canceled, ""},
+		{"unavailable", status.Error(codes.Unavailable, "dial failed"), nil, "kv: storage server unavailable: "},
+		{"aborted on shutdown", status.Error(codes.Aborted, "server is shutting down"), nil, "kv: storage server unavailable: "},
+		{"internal hides message", status.Error(codes.Internal, "secret"), nil, "kv: internal storage error"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mapGRPCError(tc.in)
+			if tc.wantIs != nil && !errors.Is(got, tc.wantIs) {
+				t.Fatalf("expected errors.Is(%v), got %v", tc.wantIs, got)
+			}
+			if tc.wantPrefix != "" && !strings.HasPrefix(got.Error(), tc.wantPrefix) {
+				t.Fatalf("expected prefix %q, got %q", tc.wantPrefix, got.Error())
+			}
+			if strings.Contains(got.Error(), "rpc error") {
+				t.Fatalf("gRPC framing leaked: %q", got.Error())
+			}
+		})
+	}
+
+	if mapGRPCError(nil) != nil {
+		t.Fatal("expected nil for nil error")
+	}
+	plain := errors.New("plain")
+	if mapGRPCError(plain) != plain {
+		t.Fatal("expected non-gRPC error to pass through unchanged")
 	}
 }

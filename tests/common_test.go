@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -244,29 +245,58 @@ func readInt32Helper(r io.Reader) (int32, error) {
 	return int32(binary.BigEndian.Uint32(buf[:])), nil
 }
 
-// SplitSQLStatements splits raw SQL content by semicolons while omitting comments and empty lines.
+// SplitSQLStatements splits raw SQL content into semicolon-terminated
+// statements. Semicolons inside quoted strings/identifiers and comments are
+// ignored, and -- and /* */ comments are stripped from the output.
 func SplitSQLStatements(content string) []string {
 	var stmts []string
-	rawStmts := strings.Split(content, ";")
-	for _, raw := range rawStmts {
-		stmt := strings.TrimSpace(raw)
-		if stmt == "" || strings.HasPrefix(stmt, "--") {
-			continue
+	var cur strings.Builder
+	flush := func() {
+		if stmt := strings.TrimSpace(cur.String()); stmt != "" {
+			stmts = append(stmts, stmt+";")
 		}
-		lines := strings.Split(stmt, "\n")
-		var validLines []string
-		for _, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if strings.HasPrefix(trimmed, "--") {
-				continue
+		cur.Reset()
+	}
+
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		switch {
+		case c == '\'' || c == '"':
+			// Copy the quoted section verbatim; a doubled quote is an escape.
+			j := i + 1
+			for j < len(content) {
+				if content[j] == c {
+					if j+1 < len(content) && content[j+1] == c {
+						j += 2
+						continue
+					}
+					break
+				}
+				j++
 			}
-			validLines = append(validLines, l)
-		}
-		cleanStmt := strings.TrimSpace(strings.Join(validLines, "\n"))
-		if cleanStmt != "" {
-			stmts = append(stmts, cleanStmt+";")
+			end := min(j+1, len(content))
+			cur.WriteString(content[i:end])
+			i = end - 1
+		case c == '-' && i+1 < len(content) && content[i+1] == '-':
+			// Line comment: skip to (but keep) the newline.
+			for i+1 < len(content) && content[i+1] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(content) && content[i+1] == '*':
+			end := strings.Index(content[i+2:], "*/")
+			if end == -1 {
+				i = len(content)
+			} else {
+				i += 2 + end + 1
+			}
+			cur.WriteByte(' ')
+		case c == ';':
+			flush()
+		default:
+			cur.WriteByte(c)
 		}
 	}
+	flush()
 	return stmts
 }
 
@@ -325,5 +355,57 @@ func assertRowsEqual(t *testing.T, actual, expected [][]string) {
 					r, c, actual[r][c], expected[r][c], actual[r], expected[r])
 			}
 		}
+	}
+}
+
+func TestSplitSQLStatements(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "leading comment does not drop statement",
+			in:   "-- accounts\nCREATE TABLE a (id INT PRIMARY KEY);\n-- data\nINSERT INTO a VALUES (1);",
+			want: []string{"CREATE TABLE a (id INT PRIMARY KEY);", "INSERT INTO a VALUES (1);"},
+		},
+		{
+			name: "semicolon inside string literal",
+			in:   "INSERT INTO t VALUES ('a;b');SELECT 1;",
+			want: []string{"INSERT INTO t VALUES ('a;b');", "SELECT 1;"},
+		},
+		{
+			name: "escaped quote inside string literal",
+			in:   "INSERT INTO t VALUES ('it''s; fine');",
+			want: []string{"INSERT INTO t VALUES ('it''s; fine');"},
+		},
+		{
+			name: "comment markers inside string are kept",
+			in:   "INSERT INTO t VALUES ('-- not a comment');",
+			want: []string{"INSERT INTO t VALUES ('-- not a comment');"},
+		},
+		{
+			name: "trailing line and block comments",
+			in:   "SELECT 1; -- one\n/* two; */ SELECT 2",
+			want: []string{"SELECT 1;", "SELECT 2;"},
+		},
+		{
+			name: "psql meta command",
+			in:   "\\c test_db;\nSELECT 1;",
+			want: []string{"\\c test_db;", "SELECT 1;"},
+		},
+		{
+			name: "only comments and blanks",
+			in:   "-- nothing\n\n;  ;\n",
+			want: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SplitSQLStatements(tc.in)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

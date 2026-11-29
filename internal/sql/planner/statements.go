@@ -25,11 +25,11 @@ type PlanBase struct {
 	planSpan   diagnostic.Span
 }
 
-func (*PlanBase) planNode()                           {}
-func (b *PlanBase) PlanSource() *diagnostic.Source    { return b.planSource }
+func (*PlanBase) planNode()                              {}
+func (b *PlanBase) PlanSource() *diagnostic.Source       { return b.planSource }
 func (b *PlanBase) SetPlanSource(src *diagnostic.Source) { b.planSource = src }
-func (b *PlanBase) PlanSpan() diagnostic.Span         { return b.planSpan }
-func (b *PlanBase) SetPlanSpan(span diagnostic.Span)  { b.planSpan = span }
+func (b *PlanBase) PlanSpan() diagnostic.Span            { return b.planSpan }
+func (b *PlanBase) SetPlanSpan(span diagnostic.Span)     { b.planSpan = span }
 
 // CreateDatabasePlan plans a CREATE DATABASE statement. BuildCreateDatabaseOps
 // performs no existence check of its own (see its doc comment), so this

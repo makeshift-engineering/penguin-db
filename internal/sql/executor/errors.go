@@ -4,18 +4,18 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/planner"
-	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 )
 
-// Executor diagnostic codes occupy the 4000–4999 range.
+// Executor diagnostic codes occupy the 4000-4999 range.
 const (
-	CodeNullPrimaryKey      diagnostic.Code = 4001
-	CodeNotNullViolation    diagnostic.Code = 4002
-	CodeDuplicateKey        diagnostic.Code = 4003
-	CodeTypeMismatch        diagnostic.Code = 4004
-	CodeDivisionByZero      diagnostic.Code = 4005
+	CodeNullPrimaryKey               diagnostic.Code = 4001
+	CodeNotNullViolation             diagnostic.Code = 4002
+	CodeDuplicateKey                 diagnostic.Code = 4003
+	CodeTypeMismatch                 diagnostic.Code = 4004
+	CodeDivisionByZero               diagnostic.Code = 4005
 	CodeUnsupportedPlan              diagnostic.Code = 4006
 	CodeVarcharTooLong               diagnostic.Code = 4007
 	CodeUnsupportedExpression        diagnostic.Code = 4008
@@ -232,8 +232,6 @@ func CleanErrorMessage(err error) string {
 			"executor: evaluating WHERE: ",
 			"executor: evaluating WHERE for UPDATE: ",
 			"executor: evaluating WHERE for DELETE: ",
-			"executor: converting value for column ",
-			"executor: converting updated value for column ",
 			"executor: writing INSERT ... SELECT: ",
 			"executor: executing INSERT ... SELECT source: ",
 			"executor: writing INSERT: ",
@@ -263,6 +261,17 @@ func CleanErrorMessage(err error) string {
 			"planner: ",
 		} {
 			trimmed = strings.TrimPrefix(trimmed, prefix)
+		}
+		// Keep the column name readable, e.g. column "price": type mismatch
+		// instead of a bare leading "price". The generic "executor: " strip above
+		// may already have removed the package prefix.
+		for _, prefix := range []string{
+			"converting value for column ",
+			"converting updated value for column ",
+		} {
+			if strings.HasPrefix(trimmed, prefix) {
+				trimmed = "column " + trimmed[len(prefix):]
+			}
 		}
 		if trimmed == msg {
 			break

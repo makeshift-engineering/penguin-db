@@ -85,7 +85,7 @@ Planner diagnostics occur during AST lowering, scope resolution, type validation
 | `[E3025]` | `CodeUnsupportedConstraint` | `0A000` | `feature_not_supported` | Constraint type not supported in current engine version. | Unsupported constraint specification |
 | `[E3026]` | `CodeUnsupportedAlter` | `0A000` | `feature_not_supported` | `ALTER TABLE` variant that cannot be applied directly in storage. | `ALTER TABLE t MODIFY id VARCHAR(10);` |
 | `[E3027]` | `CodeInvalidAlterAction` | `42601` | `syntax_error` | Alter action not supported by semantic planner. | Invalid alter directive |
-| `[E3028]` | `CodeColumnCountMismatch` | `42611` | `invalid_column_definition` | Number of values in `INSERT` does not match declared or target columns. | `INSERT INTO t (id, name) VALUES (1);` |
+| `[E3028]` | `CodeColumnCountMismatch` | `42601` | `syntax_error` | Number of values in `INSERT` does not match declared or target columns. | `INSERT INTO t (id, name) VALUES (1);` |
 | `[E3029]` | `CodeUnknownInsertColumn` | `42703` | `undefined_column` | Column in `INSERT (col1, ...)` does not exist on target table. | `INSERT INTO t (ghost) VALUES (1);` |
 | `[E3030]` | `CodeDuplicateInsertColumn` | `42701` | `duplicate_column` | `INSERT` target list repeats the same column name multiple times. | `INSERT INTO t (id, id) VALUES (1, 2);` |
 | `[E3031]` | `CodeAggregateInWhere` | `42803` | `grouping_error` | An aggregate function was used in a `WHERE` clause (aggregates belong in `HAVING`). | `SELECT * FROM t WHERE COUNT(*) > 1;` |
@@ -101,9 +101,9 @@ Planner diagnostics occur during AST lowering, scope resolution, type validation
 | `[E3041]` | `CodeNegativeLimit` | `2201W` | `invalid_limit_value` | Negative value supplied to `LIMIT` or `OFFSET`. | `SELECT * FROM t LIMIT -5;` |
 | `[E3042]` | `CodeInvalidInsertPlan` | `XX000` | `internal_error` | `INSERT` plan contains invalid rows/source combination. | Malformed planner construction |
 | `[E3043]` | `CodeNestedAggregate` | `42803` | `grouping_error` | An aggregate function is nested inside another aggregate function. | `SELECT SUM(COUNT(*)) FROM t;` |
-| `[E3044]` | `CodeNullComparison` | `01003` | `warning: null_eliminated` | Warning: `col = NULL` or `col != NULL` will always evaluate to `UNKNOWN`. | `SELECT * FROM t WHERE id = NULL;` |
-| `[E3045]` | `CodeNullInList` | `01003` | `warning: null_eliminated` | Warning: `NULL` literal inside `IN (...)` or `NOT IN (...)` list. | `SELECT * FROM t WHERE id IN (1, NULL);` |
-| `[E3046]` | `CodeNullAggregate` | `01003` | `warning: null_eliminated` | Warning: Aggregate function invoked with a `NULL` literal argument. | `SELECT SUM(NULL) FROM t;` |
+| `[E3044]` | `CodeNullComparison` | `01000` | `warning` | Warning: `col = NULL` or `col != NULL` will always evaluate to `UNKNOWN`. | `SELECT * FROM t WHERE id = NULL;` |
+| `[E3045]` | `CodeNullInList` | `01000` | `warning` | Warning: `NULL` literal inside `IN (...)` or `NOT IN (...)` list. | `SELECT * FROM t WHERE id IN (1, NULL);` |
+| `[E3046]` | `CodeNullAggregate` | `01000` | `warning` | Warning: Aggregate function invoked with a `NULL` literal argument. | `SELECT SUM(NULL) FROM t;` |
 | `[E3047]` | `CodeMalformedAST` | `XX000` | `internal_error` | AST node missing required operands or payload. | Parser AST generation bug |
 
 ---
@@ -125,8 +125,8 @@ Executor diagnostics occur at runtime when queries or data modifications interac
 | `[E4009]` | `CodeUnsupportedCondition` | `0A000` | `feature_not_supported` | Condition evaluator received an unsupported boolean condition node. | Internal condition unhandled |
 | `[E4010]` | `CodeUnsupportedRelationalNode` | `0A000` | `feature_not_supported` | Query execution tree contains an unknown or unhandled relational node. | Relational node unhandled |
 | `[E4011]` | `CodeUnsupportedAggregateFunction` | `42883` | `undefined_function` | An aggregate function name is not recognised by the aggregate evaluator. | Custom aggregate function |
-| `[E4012]` | `CodeColumnCountMismatch` | `42611` | `invalid_column_definition` | Number of columns supplied at runtime does not match target schema. | `INSERT INTO t SELECT 1, 2, 3;` *(when t has 2 cols)* |
-| `[E4013]` | `CodeInvalidLikePattern` | `22025` | `invalid_escape_sequence` | `LIKE` pattern evaluated at runtime to a non-string value. | `SELECT * FROM t WHERE name LIKE 123;` |
+| `[E4012]` | `CodeColumnCountMismatch` | `42601` | `syntax_error` | Number of columns supplied at runtime does not match target schema. | `INSERT INTO t SELECT 1, 2, 3;` *(when t has 2 cols)* |
+| `[E4013]` | `CodeInvalidLikePattern` | `42804` | `datatype_mismatch` | `LIKE` pattern evaluated at runtime to a non-string value. | `SELECT * FROM t WHERE name LIKE 123;` |
 | `[E4014]` | `CodeNumericOverflow` | `22003` | `numeric_value_out_of_range` | Integer arithmetic or negation exceeded the supported 32-bit or 64-bit integer range. | `UPDATE t SET id = id + 1;` *(when id is MaxInt32)* |
 | `[E4015]` | `CodePKColumnNotFound` | `42703` | `undefined_column` | Primary key constraint in `CREATE TABLE` references a column not present in the column definitions. | `CREATE TABLE t (id INT, PRIMARY KEY (missing));` |
 | `[E4016]` | `CodeSchemaViolation` | `42P16` | `invalid_table_definition` | DDL operation violated a structural schema constraint in the catalog. | Structural DDL constraint violation |

@@ -73,10 +73,10 @@ func (s Severity) String() string {
 // Code is an opaque numeric error identifier.
 // Ranges are assigned per-package by convention:
 //
-//	1000–1999  lexer
-//	2000–2999  parser
-//	3000–3999  semantic / planner
-//	4000–4999  executor
+//	1000-1999  lexer
+//	2000-2999  parser
+//	3000-3999  semantic / planner
+//	4000-4999  executor
 type Code int
 
 // Error implements the error interface so Code can act as sentinel errors.

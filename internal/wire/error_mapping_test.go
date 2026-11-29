@@ -36,6 +36,12 @@ func TestDiagCodeToSQLSTATE(t *testing.T) {
 		{planner.CodeAggregateInWhere, "42803"},
 		{planner.CodeLiteralOverflow, "22003"},
 		{planner.CodeNegativeLimit, "2201W"},
+		{planner.CodeColumnCountMismatch, "42601"},
+		{planner.CodeNullComparison, "01000"},
+		{planner.CodeNullInList, "01000"},
+		{planner.CodeNullAggregate, "01000"},
+		{executor.CodeColumnCountMismatch, "42601"},
+		{executor.CodeInvalidLikePattern, "42804"},
 		{executor.CodePKColumnNotFound, "42703"},
 		{executor.CodeSchemaViolation, "42P16"},
 		{diagnostic.Code(99999), "42000"},
@@ -256,11 +262,11 @@ type failingKV struct {
 	err error
 }
 
-func (f failingKV) Get(context.Context, []byte) ([]byte, error)     { return nil, f.err }
-func (f failingKV) Put(context.Context, []byte, []byte) error       { return f.err }
-func (f failingKV) Delete(context.Context, []byte) error            { return f.err }
+func (f failingKV) Get(context.Context, []byte) ([]byte, error)       { return nil, f.err }
+func (f failingKV) Put(context.Context, []byte, []byte) error         { return f.err }
+func (f failingKV) Delete(context.Context, []byte) error              { return f.err }
 func (f failingKV) Scan(context.Context, []byte) (kv.Iterator, error) { return nil, f.err }
-func (f failingKV) WriteBatch(context.Context, []kv.Op) error       { return f.err }
+func (f failingKV) WriteBatch(context.Context, []kv.Op) error         { return f.err }
 
 func TestExecuteThenExecErrToWireError_InfrastructureErrors(t *testing.T) {
 	span := diagnostic.Span{

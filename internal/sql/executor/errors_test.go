@@ -61,3 +61,29 @@ func TestErrorCodeForExecutorError_CatalogCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanErrorMessage_KeepsColumnContext(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "insert conversion",
+			err:  fmt.Errorf("executor: evaluating INSERT value: executor: converting value for column %q: %w", "price", ErrTypeMismatch),
+			want: `column "price": ` + ErrTypeMismatch.Error()[len("executor: "):],
+		},
+		{
+			name: "update conversion",
+			err:  fmt.Errorf("executor: converting updated value for column %q: %w", "qty", ErrNumericOverflow),
+			want: `column "qty": ` + ErrNumericOverflow.Error()[len("executor: "):],
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CleanErrorMessage(tc.err); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -19,7 +19,7 @@ import (
 // are mapped to granular SQLSTATE values matching PostgreSQL conventions.
 func diagCodeToSQLSTATE(code diagnostic.Code) string {
 	switch code {
-	// ── Lexer (1000–1999) ────────────────────────────────────────────────
+	// Lexer (1000-1999)
 	case lexer.CodeUnexpectedChar:
 		return "42601" // syntax_error
 	case lexer.CodeUnterminatedString:
@@ -27,7 +27,7 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 	case lexer.CodeUnterminatedComment:
 		return "42601"
 
-	// ── Parser (2000–2999) ───────────────────────────────────────────────
+	// Parser (2000-2999)
 	case parser.CodeUnexpectedToken,
 		parser.CodeUnexpectedEOF,
 		parser.CodeInvalidDataType,
@@ -39,7 +39,7 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 		parser.CodeMalformedStatement:
 		return "42601" // syntax_error
 
-	// ── Planner / Semantic (3000–3999) ───────────────────────────────────
+	// Planner / Semantic (3000-3999)
 	case planner.CodeNoActiveDatabase:
 		return "3D000" // invalid_catalog_name
 	case planner.CodeUnknownDatabase:
@@ -125,14 +125,12 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 		return "XX000" // internal_error
 	case planner.CodeNestedAggregate:
 		return "42803" // grouping_error
-	case planner.CodeNullComparison:
-		return "01003" // warning: null_value_eliminated_in_set_function
-	case planner.CodeNullInList:
-		return "01003"
-	case planner.CodeNullAggregate:
-		return "01003"
+	case planner.CodeNullComparison,
+		planner.CodeNullInList,
+		planner.CodeNullAggregate:
+		return "01000" // warning
 
-	// ── Executor (4000–4999) ─────────────────────────────────────────────
+	// Executor (4000-4999)
 	case executor.CodeNullPrimaryKey,
 		executor.CodeNotNullViolation:
 		return "23502" // not_null_violation
@@ -154,9 +152,9 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 	case executor.CodeUnsupportedAggregateFunction:
 		return "42883" // undefined_function
 	case executor.CodeColumnCountMismatch:
-		return "42611" // invalid_column_definition
+		return "42601" // syntax_error (matches PostgreSQL and planner E3028)
 	case executor.CodeInvalidLikePattern:
-		return "22025" // invalid_escape_sequence
+		return "42804" // datatype_mismatch (pattern is not a string)
 	case executor.CodePKColumnNotFound:
 		return "42703" // undefined_column
 	case executor.CodeSchemaViolation:
