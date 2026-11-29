@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/executor"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/lexer"
@@ -158,6 +157,10 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 		return "42611" // invalid_column_definition
 	case executor.CodeInvalidLikePattern:
 		return "22025" // invalid_escape_sequence
+	case executor.CodePKColumnNotFound:
+		return "42703" // undefined_column
+	case executor.CodeSchemaViolation:
+		return "42P16" // invalid_table_definition
 
 	case planner.CodeMalformedAST:
 		return "XX000" // internal_error
@@ -253,75 +256,6 @@ func execErrToWireError(err error) *WireError {
 	we := &WireError{Severity: "ERROR"}
 
 	switch {
-	case errors.Is(err, executor.ErrDuplicateKey):
-		we.Code = "23505" // unique_violation
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeDuplicateKey), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrNotNullViolation):
-		we.Code = "23502" // not_null_violation
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeNotNullViolation), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrNullPrimaryKey):
-		we.Code = "23502" // not_null_violation
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeNullPrimaryKey), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrDivisionByZero):
-		we.Code = "22012" // division_by_zero
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeDivisionByZero), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrVarcharTooLong):
-		we.Code = "22001" // string_data_right_truncation
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeVarcharTooLong), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrTypeMismatch):
-		we.Code = "42804" // datatype_mismatch
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeTypeMismatch), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrColumnCountMismatch):
-		we.Code = "42611" // invalid_column_definition
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeColumnCountMismatch), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrNumericOverflow):
-		we.Code = "22003" // numeric_value_out_of_range
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeNumericOverflow), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrUnsupportedPlan):
-		we.Code = "0A000" // feature_not_supported
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeUnsupportedPlan), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrUnsupportedExpr):
-		we.Code = "0A000" // feature_not_supported
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeUnsupportedExpression), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrUnsupportedCond):
-		we.Code = "0A000" // feature_not_supported
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeUnsupportedCondition), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrUnsupportedRelNode):
-		we.Code = "0A000" // feature_not_supported
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeUnsupportedRelationalNode), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrUnsupportedAggFunc):
-		we.Code = "42883" // undefined_function
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeUnsupportedAggregateFunction), cleanExecMessage(err))
-	case errors.Is(err, executor.ErrInvalidLikePattern):
-		we.Code = "22025" // invalid_escape_sequence
-		we.Message = fmt.Sprintf("[E%d] %s", int(executor.CodeInvalidLikePattern), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrDatabaseExists):
-		we.Code = "42P04" // duplicate_database
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeDuplicateDatabase), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrTableExists):
-		we.Code = "42P07" // duplicate_table
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeDuplicateTable), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrDatabaseNotFound),
-		errors.Is(err, catalog.ErrCatalogDBMissing):
-		we.Code = "3D000" // invalid_catalog_name
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeUnknownDatabase), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrTableNotFound):
-		we.Code = "42P01" // undefined_table
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeUnknownTable), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrColumnNotFound),
-		errors.Is(err, catalog.ErrPKColumnNotFound):
-		we.Code = "42703" // undefined_column
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeUnknownAlterColumn), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrDuplicateColumn):
-		we.Code = "42701" // duplicate_column
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeDuplicateColumn), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrCannotDropPKColumn),
-		errors.Is(err, catalog.ErrSchemaViolation):
-		we.Code = "42P16" // invalid_table_definition
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeCannotDropPKColumn), cleanExecMessage(err))
-	case errors.Is(err, catalog.ErrUnsupportedAlter):
-		we.Code = "0A000" // feature_not_supported
-		we.Message = fmt.Sprintf("[E%d] %s", int(planner.CodeUnsupportedAlter), cleanExecMessage(err))
 	case errors.Is(err, context.DeadlineExceeded):
 		we.Code = "57014" // query_canceled
 		we.Message = "query execution timed out"
@@ -329,69 +263,16 @@ func execErrToWireError(err error) *WireError {
 		we.Code = "57014" // query_canceled
 		we.Message = "query execution canceled"
 	default:
-		we.Code = "XX000" // internal_error
-		we.Message = sanitiseInternalError(err)
+		if code := executor.ErrorCode(err); code != diagnostic.Code(4999) {
+			we.Code = diagCodeToSQLSTATE(code)
+			we.Message = fmt.Sprintf("[E%d] %s", int(code), executor.CleanErrorMessage(err))
+		} else {
+			we.Code = "XX000" // internal_error
+			we.Message = sanitiseInternalError(err)
+		}
 	}
 
 	return we
-}
-
-// cleanExecMessage strips internal prefixes from wrapped error messages to
-// produce a cleaner user-facing string.
-func cleanExecMessage(err error) string {
-	if err == nil {
-		return ""
-	}
-	msg := err.Error()
-	for {
-		trimmed := msg
-		if strings.HasPrefix(trimmed, "executor: evaluating projection item ") {
-			rem := trimmed[len("executor: evaluating projection item "):]
-			if idx := strings.Index(rem, ": "); idx != -1 {
-				trimmed = rem[idx+2:]
-			}
-		}
-		for _, prefix := range []string{
-			"executor: evaluating INSERT value: ",
-			"executor: evaluating SET value: ",
-			"executor: converting value for column ",
-			"executor: converting updated value for column ",
-			"executor: writing INSERT: ",
-			"executor: writing DELETE: ",
-			"executor: writing UPDATE: ",
-			"executor: writing CREATE DATABASE: ",
-			"executor: writing DROP DATABASE: ",
-			"executor: writing CREATE TABLE: ",
-			"executor: writing DROP TABLE: ",
-			"executor: writing ALTER TABLE: ",
-			"executor: writing RENAME TABLE: ",
-			"executor: building CREATE DATABASE ops: ",
-			"executor: building DROP DATABASE ops: ",
-			"executor: building CREATE TABLE ops: ",
-			"executor: building DROP TABLE ops: ",
-			"executor: building ALTER TABLE ops: ",
-			"executor: building RENAME TABLE ops: ",
-			"executor: writing INSERT ... SELECT: ",
-			"executor: executing INSERT ... SELECT source: ",
-			"executor: checking PK existence: ",
-			"executor: getting PK types: ",
-			"executor: scanning for UPDATE: ",
-			"executor: scanning for DELETE: ",
-			"executor: encoding row: ",
-			"executor: decoding row: ",
-			"executor: ",
-			"catalog: ",
-			"kv: ",
-			"planner: ",
-		} {
-			trimmed = strings.TrimPrefix(trimmed, prefix)
-		}
-		if trimmed == msg {
-			break
-		}
-		msg = trimmed
-	}
-	return msg
 }
 
 // sanitiseInternalError returns a generic message for unexpected errors,
@@ -401,7 +282,7 @@ func sanitiseInternalError(err error) string {
 		return "internal server error"
 	}
 
-	msg := cleanExecMessage(err)
+	msg := executor.CleanErrorMessage(err)
 
 	// If the message contains gRPC error traces, sanitize them
 	if strings.Contains(msg, "rpc error:") || strings.Contains(msg, "grpc.") {

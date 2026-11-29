@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -181,10 +180,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 		}
 		result, err := computeDecimalArithmetic(e.Op, lr, rr)
 		if err != nil {
-			if errors.Is(err, ErrDivisionByZero) && e.Right != nil && e.Right.Span().Start.Line > 0 {
-				return nil, withSpan(err, e.Right.Span())
-			}
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceRatResult(result, e.ResolvedType())
 	}
@@ -193,10 +189,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 		ri, _ := toInt64(right)
 		result, err := computeIntegerArithmetic(e.Op, li, ri)
 		if err != nil {
-			if errors.Is(err, ErrDivisionByZero) && e.Right != nil && e.Right.Span().Start.Line > 0 {
-				return nil, withSpan(err, e.Right.Span())
-			}
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceIntegerResult(result, e.ResolvedType())
 	}
@@ -212,10 +205,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 
 	result, err := computeBinaryArithmetic(e.Op, lf, rf)
 	if err != nil {
-		if errors.Is(err, ErrDivisionByZero) && e.Right != nil && e.Right.Span().Start.Line > 0 {
-			return nil, withSpan(err, e.Right.Span())
-		}
-		return nil, err
+		return nil, spanDivByZero(err, e.Right)
 	}
 
 	return coerceResultByKind(result, e.ResolvedType())

@@ -121,13 +121,15 @@ Executor diagnostics occur at runtime when queries or data modifications interac
 | `[E4005]` | `CodeDivisionByZero` | `22012` | `division_by_zero` | A division (`/`) or modulo (`%`) operation encountered a zero denominator. | `SELECT a / 0 FROM t;` |
 | `[E4006]` | `CodeUnsupportedPlan` | `0A000` | `feature_not_supported` | Executor received a plan node type not implemented in the execution engine. | Internal unsupported plan variant |
 | `[E4007]` | `CodeVarcharTooLong` | `22001` | `string_data_right_truncation` | String value exceeds the declared `VARCHAR(N)` maximum unicode rune length. | `INSERT INTO t (v5) VALUES ('toolongstring');` |
-| `[E4008]` | `CodeUnsupportedExpression` *(alias: `CodeUnsupportedExpr`)* | `0A000` | `feature_not_supported` | An expression variant reached execution that the expression evaluator does not support. | Non-evaluated node in scalar context |
-| `[E4009]` | `CodeUnsupportedCondition` *(alias: `CodeUnsupportedCond`)* | `0A000` | `feature_not_supported` | Condition evaluator received an unsupported boolean condition node. | Internal condition unhandled |
-| `[E4010]` | `CodeUnsupportedRelationalNode` *(alias: `CodeUnsupportedRelNode`)* | `0A000` | `feature_not_supported` | Query execution tree contains an unknown or unhandled relational node. | Relational node unhandled |
-| `[E4011]` | `CodeUnsupportedAggregateFunction` *(alias: `CodeUnsupportedAggFunc`)* | `42883` | `undefined_function` | An aggregate function name is not recognised by the aggregate evaluator. | Custom aggregate function |
+| `[E4008]` | `CodeUnsupportedExpression` | `0A000` | `feature_not_supported` | An expression variant reached execution that the expression evaluator does not support. | Non-evaluated node in scalar context |
+| `[E4009]` | `CodeUnsupportedCondition` | `0A000` | `feature_not_supported` | Condition evaluator received an unsupported boolean condition node. | Internal condition unhandled |
+| `[E4010]` | `CodeUnsupportedRelationalNode` | `0A000` | `feature_not_supported` | Query execution tree contains an unknown or unhandled relational node. | Relational node unhandled |
+| `[E4011]` | `CodeUnsupportedAggregateFunction` | `42883` | `undefined_function` | An aggregate function name is not recognised by the aggregate evaluator. | Custom aggregate function |
 | `[E4012]` | `CodeColumnCountMismatch` | `42611` | `invalid_column_definition` | Number of columns supplied at runtime does not match target schema. | `INSERT INTO t SELECT 1, 2, 3;` *(when t has 2 cols)* |
 | `[E4013]` | `CodeInvalidLikePattern` | `22025` | `invalid_escape_sequence` | `LIKE` pattern evaluated at runtime to a non-string value. | `SELECT * FROM t WHERE name LIKE 123;` |
 | `[E4014]` | `CodeNumericOverflow` | `22003` | `numeric_value_out_of_range` | Integer arithmetic or negation exceeded the supported 32-bit or 64-bit integer range. | `UPDATE t SET id = id + 1;` *(when id is MaxInt32)* |
+| `[E4015]` | `CodePKColumnNotFound` | `42703` | `undefined_column` | Primary key constraint in `CREATE TABLE` references a column not present in the column definitions. | `CREATE TABLE t (id INT, PRIMARY KEY (missing));` |
+| `[E4016]` | `CodeSchemaViolation` | `42P16` | `invalid_table_definition` | DDL operation violated a structural schema constraint in the catalog. | Structural DDL constraint violation |
 
 ---
 

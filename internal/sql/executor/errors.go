@@ -19,16 +19,14 @@ const (
 	CodeUnsupportedPlan              diagnostic.Code = 4006
 	CodeVarcharTooLong               diagnostic.Code = 4007
 	CodeUnsupportedExpression        diagnostic.Code = 4008
-	CodeUnsupportedExpr              diagnostic.Code = 4008 // backward-compatibility alias
 	CodeUnsupportedCondition         diagnostic.Code = 4009
-	CodeUnsupportedCond              diagnostic.Code = 4009 // backward-compatibility alias
 	CodeUnsupportedRelationalNode    diagnostic.Code = 4010
-	CodeUnsupportedRelNode           diagnostic.Code = 4010 // backward-compatibility alias
 	CodeUnsupportedAggregateFunction diagnostic.Code = 4011
-	CodeUnsupportedAggFunc           diagnostic.Code = 4011 // backward-compatibility alias
 	CodeColumnCountMismatch          diagnostic.Code = 4012
 	CodeInvalidLikePattern           diagnostic.Code = 4013
 	CodeNumericOverflow              diagnostic.Code = 4014
+	CodePKColumnNotFound             diagnostic.Code = 4015
+	CodeSchemaViolation              diagnostic.Code = 4016
 )
 
 // Sentinel errors returned by the executor.
@@ -156,7 +154,9 @@ func (e *ExecutionDiagnosticError) ErrorSpan() diagnostic.Span {
 	return diagnostic.Span{}
 }
 
-func errorCodeForExecutorError(err error) diagnostic.Code {
+// ErrorCode maps an executor or catalog sentinel error to its diagnostic.Code,
+// returning diagnostic.Code(4999) for unrecognised/infrastructure errors.
+func ErrorCode(err error) diagnostic.Code {
 	switch {
 	case errors.Is(err, ErrNullPrimaryKey):
 		return CodeNullPrimaryKey
@@ -183,7 +183,7 @@ func errorCodeForExecutorError(err error) diagnostic.Code {
 	case errors.Is(err, ErrUnsupportedCond):
 		return CodeUnsupportedCondition
 	case errors.Is(err, ErrUnsupportedRelNode):
-		return CodeUnsupportedRelNode
+		return CodeUnsupportedRelationalNode
 	case errors.Is(err, ErrUnsupportedAggFunc):
 		return CodeUnsupportedAggregateFunction
 	case errors.Is(err, catalog.ErrDatabaseExists):
@@ -194,12 +194,16 @@ func errorCodeForExecutorError(err error) diagnostic.Code {
 		return planner.CodeUnknownDatabase
 	case errors.Is(err, catalog.ErrTableNotFound):
 		return planner.CodeUnknownTable
-	case errors.Is(err, catalog.ErrColumnNotFound), errors.Is(err, catalog.ErrPKColumnNotFound):
+	case errors.Is(err, catalog.ErrColumnNotFound):
 		return planner.CodeUnknownAlterColumn
+	case errors.Is(err, catalog.ErrPKColumnNotFound):
+		return CodePKColumnNotFound
 	case errors.Is(err, catalog.ErrDuplicateColumn):
 		return planner.CodeDuplicateColumn
-	case errors.Is(err, catalog.ErrCannotDropPKColumn), errors.Is(err, catalog.ErrSchemaViolation):
+	case errors.Is(err, catalog.ErrCannotDropPKColumn):
 		return planner.CodeCannotDropPKColumn
+	case errors.Is(err, catalog.ErrSchemaViolation):
+		return CodeSchemaViolation
 	case errors.Is(err, catalog.ErrUnsupportedAlter):
 		return planner.CodeUnsupportedAlter
 	default:
@@ -207,7 +211,9 @@ func errorCodeForExecutorError(err error) diagnostic.Code {
 	}
 }
 
-func cleanErrorMessage(err error) string {
+// CleanErrorMessage strips internal package and operation prefixes from wrapped
+// execution errors to produce a cleaner user-facing message.
+func CleanErrorMessage(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -297,8 +303,13 @@ func enrichExecutorError(err error, plan planner.Plan) error {
 		src = plan.PlanSource()
 	}
 
-	code := errorCodeForExecutorError(err)
-	msg := cleanErrorMessage(err)
+	code := ErrorCode(err)
+	if code == diagnostic.Code(4999) {
+		// Infrastructure error (context, kv, gRPC): leave it unwrapped so the
+		// wire layer can sanitise it and assign the correct SQLSTATE.
+		return err
+	}
+	msg := CleanErrorMessage(err)
 
 	diag := &diagnostic.Diagnostic{
 		Severity: diagnostic.SeverityError,
@@ -313,4 +324,13 @@ func enrichExecutorError(err error, plan planner.Plan) error {
 		Diagnostic: diag,
 		Err:        err,
 	}
+}
+
+// spanDivByZero attaches rightExpr's span to err when err is ErrDivisionByZero
+// and rightExpr carries a valid source span.
+func spanDivByZero(err error, rightExpr planner.ResolvedExpr) error {
+	if errors.Is(err, ErrDivisionByZero) && rightExpr != nil && rightExpr.Span().Start.Line > 0 {
+		return withSpan(err, rightExpr.Span())
+	}
+	return err
 }

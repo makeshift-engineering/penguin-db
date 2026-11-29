@@ -2,12 +2,14 @@ package wire
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/kv"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/executor"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/lexer"
@@ -34,6 +36,8 @@ func TestDiagCodeToSQLSTATE(t *testing.T) {
 		{planner.CodeAggregateInWhere, "42803"},
 		{planner.CodeLiteralOverflow, "22003"},
 		{planner.CodeNegativeLimit, "2201W"},
+		{executor.CodePKColumnNotFound, "42703"},
+		{executor.CodeSchemaViolation, "42P16"},
 		{diagnostic.Code(99999), "42000"},
 	}
 
@@ -177,6 +181,26 @@ func TestExecErrToWireError(t *testing.T) {
 		}
 	})
 
+	t.Run("catalog PK column not found", func(t *testing.T) {
+		we := execErrToWireError(catalog.ErrPKColumnNotFound)
+		if we.Code != "42703" {
+			t.Errorf("expected Code 42703, got %q", we.Code)
+		}
+		if !strings.Contains(we.Message, "[E4015]") {
+			t.Errorf("expected [E4015] in Message, got %q", we.Message)
+		}
+	})
+
+	t.Run("catalog schema violation", func(t *testing.T) {
+		we := execErrToWireError(catalog.ErrSchemaViolation)
+		if we.Code != "42P16" {
+			t.Errorf("expected Code 42P16, got %q", we.Code)
+		}
+		if !strings.Contains(we.Message, "[E4016]") {
+			t.Errorf("expected [E4016] in Message, got %q", we.Message)
+		}
+	})
+
 	t.Run("grpc error sanitization", func(t *testing.T) {
 		err := errors.New("executor: writing INSERT: rpc error: code = Internal desc = panic: nil pointer dereference")
 		we := execErrToWireError(err)
@@ -204,6 +228,71 @@ func TestExecErrToWireError(t *testing.T) {
 			t.Errorf("internal details leaked in message: %q", we.Message)
 		}
 	})
+}
+
+type failingKV struct {
+	err error
+}
+
+func (f failingKV) Get(context.Context, []byte) ([]byte, error)     { return nil, f.err }
+func (f failingKV) Put(context.Context, []byte, []byte) error       { return f.err }
+func (f failingKV) Delete(context.Context, []byte) error            { return f.err }
+func (f failingKV) Scan(context.Context, []byte) (kv.Iterator, error) { return nil, f.err }
+func (f failingKV) WriteBatch(context.Context, []kv.Op) error       { return f.err }
+
+func TestExecuteThenExecErrToWireError_InfrastructureErrors(t *testing.T) {
+	span := diagnostic.Span{
+		Start: diagnostic.Pos{Line: 1, Col: 1, Offset: 0},
+		End:   diagnostic.Pos{Line: 1, Col: 15, Offset: 14},
+	}
+	plan := &planner.CreateDatabasePlan{
+		Name: "d",
+	}
+	plan.SetPlanSpan(span)
+	plan.SetPlanSource(&diagnostic.Source{Name: "query", Text: "CREATE DATABASE d;"})
+
+	tests := []struct {
+		name     string
+		kvErr    error
+		wantCode string
+		wantMsg  string
+	}{
+		{
+			name:     "context deadline exceeded",
+			kvErr:    context.DeadlineExceeded,
+			wantCode: "57014",
+			wantMsg:  "query execution timed out",
+		},
+		{
+			name:     "context canceled",
+			kvErr:    context.Canceled,
+			wantCode: "57014",
+			wantMsg:  "query execution canceled",
+		},
+		{
+			name:     "storage server unavailable",
+			kvErr:    errors.New("kv: storage server unavailable: connection error: desc = transport: Error while dialing 10.0.0.1:50051"),
+			wantCode: "XX000",
+			wantMsg:  "storage server unavailable",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exec := executor.New(failingKV{err: tt.kvErr}, catalog.NewEmptyCatalog())
+			_, err := exec.Execute(context.Background(), plan)
+			if err == nil {
+				t.Fatal("expected error from Execute")
+			}
+			we := execErrToWireError(err)
+			if we.Code != tt.wantCode {
+				t.Errorf("expected SQLSTATE %q, got %q (msg=%q)", tt.wantCode, we.Code, we.Message)
+			}
+			if we.Message != tt.wantMsg {
+				t.Errorf("expected Message %q, got %q", tt.wantMsg, we.Message)
+			}
+		})
+	}
 }
 
 func TestEncodeRichErrorResponse(t *testing.T) {

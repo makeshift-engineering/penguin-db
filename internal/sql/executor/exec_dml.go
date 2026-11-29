@@ -498,27 +498,14 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 		return kv.Op{}, err
 	}
 
-	dupErr := fmt.Errorf("%w: key already exists in %q.%q", ErrDuplicateKey, db, table)
-	var pkSpan diagnostic.Span
-	for i, col := range targetCols {
-		for _, pkName := range schema.PrimaryKey {
-			if strings.EqualFold(col.Name, pkName) && i < len(rowExprs) && rowExprs[i] != nil {
-				pkSpan = rowExprs[i].Span()
-				break
-			}
-		}
-		if pkSpan.Start.Line > 0 {
-			break
-		}
-	}
-
 	_, err = e.kv.Get(ctx, rowKey)
 	if err == nil {
-		return kv.Op{}, withSpan(dupErr, pkSpan)
+		dupErr := fmt.Errorf("%w: key already exists in %q.%q", ErrDuplicateKey, db, table)
+		return kv.Op{}, withSpan(dupErr, findPKSpan(targetCols, schema.PrimaryKey, rowExprs))
 	}
 	if _, exists := seenKeys[string(rowKey)]; exists {
 		dupMultiErr := fmt.Errorf("%w: key appears more than once in %q.%q", ErrDuplicateKey, db, table)
-		return kv.Op{}, withSpan(dupMultiErr, pkSpan)
+		return kv.Op{}, withSpan(dupMultiErr, findPKSpan(targetCols, schema.PrimaryKey, rowExprs))
 	}
 	seenKeys[string(rowKey)] = struct{}{}
 	if !errors.Is(err, kv.ErrKeyNotFound) {
@@ -526,6 +513,21 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 	}
 
 	return kv.Op{Type: kv.OpPut, Key: rowKey, Value: encoded}, nil
+}
+
+// findPKSpan returns the source span of the first primary key expression in
+// rowExprs, or a zero span if unavailable (e.g. INSERT ... SELECT).
+func findPKSpan(targetCols []planner.ResolvedColumn, pkCols []string, rowExprs []planner.ResolvedExpr) diagnostic.Span {
+	for i, col := range targetCols {
+		for _, pkName := range pkCols {
+			if strings.EqualFold(col.Name, pkName) && i < len(rowExprs) && rowExprs[i] != nil {
+				if sp := rowExprs[i].Span(); sp.Start.Line > 0 {
+					return sp
+				}
+			}
+		}
+	}
+	return diagnostic.Span{}
 }
 
 // extractPKValues extracts primary key column values from a row's codec.ColumnValue slice.

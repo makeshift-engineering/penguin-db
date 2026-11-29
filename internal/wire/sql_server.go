@@ -255,7 +255,7 @@ func (s *Server) executeQuery(ctx context.Context, conn net.Conn, session *Sessi
 				we := &WireError{
 					Severity: "ERROR",
 					Code:     "42601",
-					Message:  fmt.Sprintf("[E2009] Syntax Error: %v", cleanExecMessage(err)),
+					Message:  fmt.Sprintf("[E2009] Syntax Error: %v", executor.CleanErrorMessage(err)),
 				}
 				errPkt = encodeRichErrorResponse(we)
 			}
