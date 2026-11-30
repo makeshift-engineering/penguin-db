@@ -1,6 +1,12 @@
 package planner
 
-import "github.com/makeshift-engineering/penguin-db/internal/sql/ast"
+import (
+	"fmt"
+	"time"
+
+	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
+)
 
 // numericRank orders numeric types from narrowest to widest, used to pick
 // the promoted result type of an arithmetic expression. Types absent from
@@ -103,6 +109,41 @@ func exprsCompatible(a, b ResolvedExpr) bool {
 		return true
 	}
 	return typesCompatible(a.ResolvedType(), b.ResolvedType())
+}
+
+// ParseTimestamp parses a SQL timestamp literal string using supported
+// formats (RFC3339Nano, "2006-01-02 15:04:05[.999999999]", and "2006-01-02").
+func ParseTimestamp(s string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid timestamp %q", s)
+}
+
+// coerceExprForTargetType converts a string literal into a
+// ResolvedTimestampLiteral when targetType is ast.TypeTimestamp, returning a
+// diagnostic error if the string is not a valid timestamp.
+func (pc *planContext) coerceExprForTargetType(expr ResolvedExpr, targetType ast.DataTypeKind, span diagnostic.Span) (ResolvedExpr, error) {
+	if targetType != ast.TypeTimestamp {
+		return expr, nil
+	}
+	lit, ok := expr.(*ResolvedStringLiteral)
+	if !ok {
+		return expr, nil
+	}
+	t, err := ParseTimestamp(lit.Value)
+	if err != nil {
+		return nil, pc.errorf(span, CodeTypeMismatch, "invalid TIMESTAMP value %q", lit.Value)
+	}
+	return &ResolvedTimestampLiteral{
+		ResolvedExprBase: newExprBaseWithSpan(ast.TypeTimestamp, lit.Span()),
+		Value:            t,
+	}, nil
 }
 
 // arithmeticResultType computes the promoted result type of a binary

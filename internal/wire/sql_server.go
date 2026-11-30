@@ -18,6 +18,14 @@ import (
 	"github.com/makeshift-engineering/penguin-db/internal/sql/planner"
 )
 
+const (
+	// maxMessageSize caps incoming pgwire message payloads to prevent OOM
+	// from malicious or corrupted frame lengths.
+	maxMessageSize = 16 * 1024 * 1024 // 16 MiB
+	// maxStartupMessageSize caps incoming pgwire startup/SSLRequest frames.
+	maxStartupMessageSize = 64 * 1024 // 64 KiB
+)
+
 // Session encapsulates connection-scoped state for an active client connection.
 type Session struct {
 	User           string
@@ -121,6 +129,10 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 			if err != nil {
 				return
 			}
+			if length < 4 || length > maxMessageSize {
+				_ = sendResponse(conn, encodeErrorResponse("FATAL", "08P01", "invalid message length"))
+				return
+			}
 
 			sqlPayload := make([]byte, length-4)
 			if _, err := io.ReadFull(conn, sqlPayload); err != nil {
@@ -135,6 +147,10 @@ func (s *Server) handleConnection(ctx context.Context, conn net.Conn) {
 		default:
 			length, err := readInt32(conn)
 			if err != nil {
+				return
+			}
+			if length < 4 || length > maxMessageSize {
+				_ = sendResponse(conn, encodeErrorResponse("FATAL", "08P01", "invalid message length"))
 				return
 			}
 			if _, err := io.CopyN(io.Discard, conn, int64(length-4)); err != nil {
@@ -164,6 +180,10 @@ func (s *Server) performHandshake(conn net.Conn, session *Session) error {
 		length, err := readInt32(conn)
 		if err != nil {
 			return err
+		}
+		if length < 8 || length > maxStartupMessageSize {
+			_ = sendResponse(conn, encodeErrorResponse("FATAL", "08P01", "invalid startup message length"))
+			return fmt.Errorf("invalid startup message length: %d", length)
 		}
 
 		versionOrCode, err := readInt32(conn)

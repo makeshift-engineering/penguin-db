@@ -3,6 +3,7 @@ package planner
 import (
 	"testing"
 
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/utils"
 )
@@ -308,12 +309,12 @@ func TestPlanSelect_Having(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planSelect: %v", err)
 	}
-	filter, ok := plan.Root.(*FilterNode)
+	agg, ok := plan.Root.(*AggregateNode)
 	if !ok {
-		t.Fatalf("expected *FilterNode wrapping the aggregate, got %T", plan.Root)
+		t.Fatalf("expected *AggregateNode, got %T", plan.Root)
 	}
-	if _, ok := filter.Input.(*AggregateNode); !ok {
-		t.Errorf("expected *AggregateNode under HAVING's filter, got %T", filter.Input)
+	if agg.Having == nil {
+		t.Errorf("expected non-nil Having on *AggregateNode")
 	}
 }
 
@@ -518,5 +519,84 @@ func TestPlanSelect_OrderByAlias_InAggregate_Succeeds(t *testing.T) {
 	_, err := pc.planSelect(stmt)
 	if err != nil {
 		t.Fatalf("expected ORDER BY alias to succeed in aggregate query, got %v", err)
+	}
+}
+
+func TestPlanSelect_Distinct_TrimsHiddenAggregateOrderBy(t *testing.T) {
+	// SELECT DISTINCT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+	pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
+	stmt := &ast.SelectStmt{
+		Distinct: true,
+		Columns:  []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+		From:     []*ast.TableRef{tableRef(primary(ident("orders"), "o"))},
+		GroupBy:  &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}},
+		OrderBy:  &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: &ast.FunctionCall{Name: "COUNT", Star: true}, Direction: ast.OrderDesc}}},
+	}
+	plan, err := pc.planSelect(stmt)
+	if err != nil {
+		t.Fatalf("planSelect: %v", err)
+	}
+	dist, ok := plan.Root.(*DistinctNode)
+	if !ok {
+		t.Fatalf("expected *DistinctNode at root, got %T", plan.Root)
+	}
+	proj, ok := dist.Input.(*ProjectNode)
+	if !ok {
+		t.Fatalf("expected *ProjectNode trimming hidden ORDER BY under *DistinctNode, got %T", dist.Input)
+	}
+	if len(proj.Items) != 1 {
+		t.Errorf("expected 1 projected column, got %d", len(proj.Items))
+	}
+	if len(plan.Columns) != 1 {
+		t.Errorf("expected 1 output column, got %d", len(plan.Columns))
+	}
+}
+
+func TestPlanSelect_TimestampStringLiteral_ValidatedConversion(t *testing.T) {
+	cat := testCatalog()
+	cat.ApplyCreateTable(&catalog.TableMeta{
+		Database: "shop",
+		Name:     "events",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true, NotNull: true},
+			{Name: "ts", Type: ast.TypeTimestamp},
+		},
+		PrimaryKey: []string{"id"},
+	})
+
+	// Valid timestamp string literal in comparison
+	pc := newPlanContext(cat, Session{ActiveDatabase: "shop"}, nil)
+	stmt := &ast.SelectStmt{
+		Columns: []*ast.SelectColumn{exprCol(ident("id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("events"), ""))},
+		Where: &ast.WhereClause{Cond: &ast.ComparisonPredicate{
+			Left:  ident("ts"),
+			Op:    utils.TOKEN_GTE,
+			Right: strLit("2026-01-02 15:04:05"),
+		}},
+	}
+	plan, err := pc.planSelect(stmt)
+	if err != nil {
+		t.Fatalf("expected valid timestamp comparison to succeed, got %v", err)
+	}
+	filter := plan.Root.(*ProjectNode).Input.(*FilterNode)
+	cmp := filter.Cond.(*ResolvedComparison)
+	if _, ok := cmp.Right.(*ResolvedTimestampLiteral); !ok {
+		t.Errorf("expected Right to be *ResolvedTimestampLiteral, got %T", cmp.Right)
+	}
+
+	// Invalid timestamp string literal should be rejected by planner
+	pcBad := newPlanContext(cat, Session{ActiveDatabase: "shop"}, nil)
+	stmtBad := &ast.SelectStmt{
+		Columns: []*ast.SelectColumn{exprCol(ident("id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("events"), ""))},
+		Where: &ast.WhereClause{Cond: &ast.ComparisonPredicate{
+			Left:  ident("ts"),
+			Op:    utils.TOKEN_EQ,
+			Right: strLit("not-a-timestamp"),
+		}},
+	}
+	if _, err := pcBad.planSelect(stmtBad); err == nil {
+		t.Fatal("expected invalid timestamp string literal to fail planning")
 	}
 }

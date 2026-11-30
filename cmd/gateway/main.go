@@ -118,7 +118,7 @@ func run() error {
 
 	cat, err := catalog.NewCatalog(ctx, store)
 	if err != nil {
-		cat = catalog.NewEmptyCatalog()
+		return fmt.Errorf("failed to load catalog from storage at %s: %w", cfg.StorageAddr, err)
 	}
 	exec := executor.New(store, cat)
 	addr := fmt.Sprintf(":%d", cfg.PGWirePort)

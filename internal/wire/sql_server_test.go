@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"sync/atomic"
@@ -70,5 +71,36 @@ func TestServer_Serve_BackoffAndShutdown(t *testing.T) {
 	count := atomic.LoadInt32(&l.acceptCount)
 	if count < 3 {
 		t.Errorf("expected at least 3 accept attempts, got %d", count)
+	}
+}
+
+func TestServer_HandleConnection_InvalidFrameLengthDoesNotPanic(t *testing.T) {
+	s := NewServer("127.0.0.1:0", nil, nil)
+
+	// Invalid startup length (< 8)
+	clientConn, serverConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.handleConnection(context.Background(), serverConn)
+	}()
+
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[0:4], 2) // length < 8
+	_, _ = clientConn.Write(buf[:])
+
+	// Drain any ErrorResponse from server and wait for handler exit
+	readBuf := make([]byte, 256)
+	_ = clientConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	n, _ := clientConn.Read(readBuf)
+	_ = clientConn.Close()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("handleConnection did not exit after invalid startup length")
+	}
+	if n == 0 || readBuf[0] != MessageErrorResponse {
+		t.Errorf("expected ErrorResponse packet, got %d bytes (%v)", n, readBuf[:n])
 	}
 }

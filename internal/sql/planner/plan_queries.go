@@ -75,11 +75,24 @@ func (pc *planContext) planSelect(stmt *ast.SelectStmt) (*QueryPlan, error) {
 		if err != nil {
 			return nil, err
 		}
+		aggNode := findAggregateNode(root)
 		if stmt.OrderBy != nil {
 			root, err = pc.buildSortPlan(root, scope, items, stmt.OrderBy, isAggregate, groupCols)
 			if err != nil {
 				return nil, err
 			}
+		}
+		// If buildSortPlan appended hidden ORDER BY items to AggregateNode.Aggregates,
+		// project back down to the visible SELECT items before DISTINCT / LIMIT / output.
+		if aggNode != nil && len(aggNode.Aggregates) > len(items) {
+			trimItems := make([]ProjectItem, len(items))
+			for i, item := range items {
+				trimItems[i] = ProjectItem{
+					Expr:  &ResolvedColumnRef{Column: ResolvedColumn{Name: item.Alias, Index: i, Type: item.Expr.ResolvedType()}},
+					Alias: item.Alias,
+				}
+			}
+			root = &ProjectNode{Input: root, Items: trimItems}
 		}
 	case stmt.Having != nil:
 		return nil, pc.errorf(havingSpan, CodeMissingGroupBy, "HAVING requires GROUP BY or an aggregate function")
@@ -366,11 +379,7 @@ func (pc *planContext) buildAggregatePlan(
 		}
 	}
 
-	var result RelNode = &AggregateNode{Input: root, GroupBy: groupExprs, Aggregates: items}
-	if having != nil {
-		result = &FilterNode{Input: result, Cond: having}
-	}
-	return result, nil
+	return &AggregateNode{Input: root, GroupBy: groupExprs, Aggregates: items, Having: having}, nil
 }
 
 // findAggregateNode searches a RelNode subtree for the underlying AggregateNode.
@@ -420,6 +429,9 @@ func exprEqual(a, b ResolvedExpr) bool {
 	case *ResolvedStringLiteral:
 		eb, ok := b.(*ResolvedStringLiteral)
 		return ok && ea.Value == eb.Value
+	case *ResolvedTimestampLiteral:
+		eb, ok := b.(*ResolvedTimestampLiteral)
+		return ok && ea.Value.Equal(eb.Value)
 	case *ResolvedBoolLiteral:
 		eb, ok := b.(*ResolvedBoolLiteral)
 		return ok && ea.Value == eb.Value

@@ -73,6 +73,17 @@ func (pc *planContext) resolveComparison(scope *Scope, cp *ast.ComparisonPredica
 	if err != nil {
 		return nil, err
 	}
+	if !isNullExpr(left) && !isNullExpr(right) {
+		if left.ResolvedType() == ast.TypeTimestamp {
+			if right, err = pc.coerceExprForTargetType(right, ast.TypeTimestamp, cp.Right.Span()); err != nil {
+				return nil, err
+			}
+		} else if right.ResolvedType() == ast.TypeTimestamp {
+			if left, err = pc.coerceExprForTargetType(left, ast.TypeTimestamp, cp.Left.Span()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	op := tokenToOp(cp.Op)
 	if isOrderingOp(op) {
 		leftNull, rightNull := isNullExpr(left), isNullExpr(right)
@@ -161,6 +172,13 @@ func (pc *planContext) resolveIn(scope *Scope, ip *ast.InPredicate) (ResolvedCon
 			firstErr = recordErr(firstErr, err)
 			continue
 		}
+		if !isNullExpr(expr) && !isNullExpr(rv) && expr.ResolvedType() == ast.TypeTimestamp {
+			rv, err = pc.coerceExprForTargetType(rv, ast.TypeTimestamp, v.Span())
+			if err != nil {
+				firstErr = recordErr(firstErr, err)
+				continue
+			}
+		}
 		if !exprsCompatible(expr, rv) {
 			firstErr = recordErr(firstErr, pc.typeMismatchErr(v, expr, rv))
 			continue
@@ -195,6 +213,18 @@ func (pc *planContext) resolveBetween(scope *Scope, bp *ast.BetweenPredicate) (R
 	high, err := pc.resolveExpr(scope, bp.High)
 	if err != nil {
 		return nil, err
+	}
+	if !isNullExpr(expr) && expr.ResolvedType() == ast.TypeTimestamp {
+		if !isNullExpr(low) {
+			if low, err = pc.coerceExprForTargetType(low, ast.TypeTimestamp, bp.Low.Span()); err != nil {
+				return nil, err
+			}
+		}
+		if !isNullExpr(high) {
+			if high, err = pc.coerceExprForTargetType(high, ast.TypeTimestamp, bp.High.Span()); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Reject non-orderable base expression eagerly: if the base itself is

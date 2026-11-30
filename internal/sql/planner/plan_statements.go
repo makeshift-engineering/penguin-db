@@ -372,6 +372,13 @@ func (pc *planContext) resolveDefaultValue(lit *ast.SignedLiteral, colType ast.D
 		return nil, pc.errorf(lit.Span(), CodeInvalidDefaultValue, "unsupported DEFAULT literal type %T", v)
 	}
 
+	if litType == ast.TypeText && colType == ast.TypeTimestamp {
+		if _, err := ParseTimestamp(text); err != nil {
+			return nil, pc.errorf(lit.Span(), CodeInvalidDefaultValue, "invalid TIMESTAMP value %q for DEFAULT", text)
+		}
+		return &text, nil
+	}
+
 	if !typesCompatible(litType, colType) {
 		return nil, pc.errorf(
 			lit.Span(), CodeInvalidDefaultValue,
@@ -443,6 +450,12 @@ func (pc *planContext) planInsert(stmt *ast.InsertStmt) (Plan, error) {
 		rowOK := true
 		for i, val := range row {
 			expr, err := pc.resolveSelectExpression(newScope(), val)
+			if err != nil {
+				rowOK = false
+				firstErr = recordErr(firstErr, err)
+				continue
+			}
+			expr, err = pc.coerceExprForTargetType(expr, targetCols[i].Type, val.Span())
 			if err != nil {
 				rowOK = false
 				firstErr = recordErr(firstErr, err)
@@ -545,6 +558,11 @@ func (pc *planContext) planUpdate(stmt *ast.UpdateStmt) (Plan, error) {
 		}
 		seenCols[col.Name] = true
 		value, err := pc.resolveExpr(scope, item.Value)
+		if err != nil {
+			firstErr = recordErr(firstErr, err)
+			continue
+		}
+		value, err = pc.coerceExprForTargetType(value, col.Type, item.Value.Span())
 		if err != nil {
 			firstErr = recordErr(firstErr, err)
 			continue

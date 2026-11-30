@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"time"
+
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 )
@@ -65,6 +67,13 @@ type ResolvedFloatLiteral struct {
 type ResolvedStringLiteral struct {
 	ResolvedExprBase
 	Value string
+}
+
+// ResolvedTimestampLiteral is a resolved timestamp literal parsed from a
+// string literal in a TIMESTAMP context. Type is always ast.TypeTimestamp.
+type ResolvedTimestampLiteral struct {
+	ResolvedExprBase
+	Value time.Time
 }
 
 // ResolvedBoolLiteral is a resolved TRUE/FALSE literal. Type is always

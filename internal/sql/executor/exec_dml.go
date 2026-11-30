@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
@@ -609,11 +608,7 @@ func parseDefaultValue(raw string, typ ast.DataTypeKind) (any, error) {
 	case ast.TypeBoolean:
 		return strconv.ParseBool(raw)
 	case ast.TypeTimestamp:
-		t, err := time.Parse(time.RFC3339Nano, raw)
-		if err == nil {
-			return t, nil
-		}
-		return time.Parse("2006-01-02 15:04:05", raw)
+		return planner.ParseTimestamp(raw)
 	default:
 		return nil, fmt.Errorf("unsupported default value type %d", typ)
 	}

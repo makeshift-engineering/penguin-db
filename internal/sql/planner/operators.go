@@ -81,6 +81,7 @@ type AggregateNode struct {
 	Input      RelNode
 	GroupBy    []ResolvedExpr
 	Aggregates []ProjectItem
+	Having     ResolvedCond
 }
 
 // DistinctNode deduplicates Input's rows.

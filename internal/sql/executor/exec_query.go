@@ -236,9 +236,18 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 		groups = append(groups, group{rows: nil})
 	}
 
-	// Evaluate aggregates for each group.
+	// Evaluate aggregates (and HAVING, if present) for each group.
 	var result []row
 	for _, g := range groups {
+		if node.Having != nil {
+			match, err := evalAggregateCond(node.Having, g.rows)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
 		vals := make([]any, len(node.Aggregates))
 		for i, agg := range node.Aggregates {
 			v, err := evalAggregateExpr(agg.Expr, g.rows)
