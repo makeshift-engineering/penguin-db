@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -39,6 +40,9 @@ func TestSQLDML_InsertSelect(t *testing.T) {
 	}
 	if selectRes[0].Rows[0][1] != "Alice" || selectRes[0].Rows[1][1] != "Bob" || selectRes[0].Rows[2][1] != "Charlie" {
 		t.Fatalf("unexpected row contents: %+v", selectRes[0].Rows)
+	}
+	if want := []uint32{23, 25, 25}; !slices.Equal(selectRes[0].ColumnOIDs, want) {
+		t.Fatalf("expected column type OIDs %v (int4, text, text), received %v", want, selectRes[0].ColumnOIDs)
 	}
 }
 

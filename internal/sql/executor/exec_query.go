@@ -151,7 +151,7 @@ func (e *Executor) execProject(ctx context.Context, node *planner.ProjectNode) (
 		for i, item := range node.Items {
 			v, err := evalExpr(item.Expr, r)
 			if err != nil {
-				return nil, fmt.Errorf("executor: evaluating projection item %d: %w", i, err)
+				return nil, withSpan(fmt.Errorf("executor: evaluating projection item %d: %w", i, err), item.Expr.Span())
 			}
 			vals[i] = v
 		}
@@ -258,6 +258,17 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 // reference or a literal), it evaluates against the first row of the
 // group.
 func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) {
+	val, err := evalAggregateExprInternal(expr, groupRows)
+	if err != nil {
+		if expr != nil {
+			return nil, withSpan(err, expr.Span())
+		}
+		return nil, err
+	}
+	return val, nil
+}
+
+func evalAggregateExprInternal(expr planner.ResolvedExpr, groupRows []row) (any, error) {
 	switch e := expr.(type) {
 	case *planner.ResolvedFunctionCall:
 		return evalAggregateFunc(e, groupRows)
@@ -285,7 +296,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 			}
 			result, err := computeDecimalArithmetic(e.Op, lr, rr)
 			if err != nil {
-				return nil, err
+				return nil, spanDivByZero(err, e.Right)
 			}
 			return coerceRatResult(result, e.ResolvedType())
 		}
@@ -294,7 +305,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 			ri, _ := toInt64(right)
 			result, err := computeIntegerArithmetic(e.Op, li, ri)
 			if err != nil {
-				return nil, err
+				return nil, spanDivByZero(err, e.Right)
 			}
 			return coerceIntegerResult(result, e.ResolvedType())
 		}
@@ -308,7 +319,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 		}
 		result, err := computeBinaryArithmetic(e.Op, lf, rf)
 		if err != nil {
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceResultByKind(result, e.ResolvedType())
 	case *planner.ResolvedUnaryExpr:
@@ -636,7 +647,7 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			cmp, err := compareValues(vi, vj)
 			if err != nil {
-				sortErr = err
+				sortErr = withSpan(err, item.Expr.Span())
 				return false
 			}
 			if cmp == 0 {
