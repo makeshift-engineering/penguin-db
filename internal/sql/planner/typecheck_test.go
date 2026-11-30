@@ -1,7 +1,9 @@
 package planner
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 )
@@ -334,6 +336,50 @@ func TestAggregateResultType(t *testing.T) {
 			}
 			if ok && got != tt.wantType {
 				t.Errorf("aggregateResultType(%q, %v) type = %v, want %v", tt.fn, tt.argType, got, tt.wantType)
+			}
+		})
+	}
+}
+
+func TestParseTimestamp(t *testing.T) {
+	utc := func(y int, mo time.Month, d, h, mi, sec, ns int) time.Time {
+		return time.Date(y, mo, d, h, mi, sec, ns, time.UTC)
+	}
+	tests := []struct {
+		in      string
+		want    time.Time
+		wantErr error
+	}{
+		{in: "2024-01-02", want: utc(2024, 1, 2, 0, 0, 0, 0)},
+		{in: "2024-01-02 10:30", want: utc(2024, 1, 2, 10, 30, 0, 0)},
+		{in: "2024-01-02 10:30:05", want: utc(2024, 1, 2, 10, 30, 5, 0)},
+		{in: "2024-01-02T10:30:05", want: utc(2024, 1, 2, 10, 30, 5, 0)},
+		{in: " 2024-01-02 10:30:05.25 ", want: utc(2024, 1, 2, 10, 30, 5, 250000000)},
+		// The offset is ignored and the wall clock kept, as for PostgreSQL's
+		// timestamp without time zone.
+		{in: "2024-01-02T10:00:00+05:00", want: utc(2024, 1, 2, 10, 0, 0, 0)},
+		{in: "2024-01-02T10:00:00Z", want: utc(2024, 1, 2, 10, 0, 0, 0)},
+		// Rounded to microseconds.
+		{in: "2024-01-02 10:00:00.1234565", want: utc(2024, 1, 2, 10, 0, 0, 123457000)},
+		{in: "3000-01-01", wantErr: ErrTimestampOutOfRange},
+		{in: "1600-01-01 00:00:00", wantErr: ErrTimestampOutOfRange},
+		{in: "not a date", wantErr: ErrInvalidTimestamp},
+		{in: "2024-13-01", wantErr: ErrInvalidTimestamp},
+	}
+	for _, tc := range tests {
+		t.Run(tc.in, func(t *testing.T) {
+			got, err := ParseTimestamp(tc.in)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("ParseTimestamp(%q) error = %v, want %v", tc.in, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseTimestamp(%q): %v", tc.in, err)
+			}
+			if !got.Equal(tc.want) || got.Location() != time.UTC {
+				t.Fatalf("ParseTimestamp(%q) = %v, want %v", tc.in, got, tc.want)
 			}
 		})
 	}

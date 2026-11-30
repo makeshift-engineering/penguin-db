@@ -120,3 +120,61 @@ To stop the server without risking data corruption, send a `SIGINT` (Ctrl+C) or 
 3. Dispose of all active snapshots.
 4. Flush the current active Memtable skip list to a Level 0 SSTable.
 5. Gracefully close open segment log writers and shutdown.
+
+---
+
+## 4. Running the SQL Gateway
+
+The gateway speaks the PostgreSQL wire protocol and executes SQL against a running storage node. It reads the `gateway` section of `configs/config.json` (relative to the working directory), and flags override it:
+
+```bash
+go run cmd/gateway/main.go -port 5433 -storage-addr 127.0.0.1:50051
+psql "host=127.0.0.1 port=5433 user=penguin sslmode=disable"
+```
+
+- `-host`: string - Interface to bind (defaults to `127.0.0.1`). The gateway has **no authentication**: anyone who can reach the port can read and change every database. Bind it to another interface only on a trusted network; the gateway logs a warning when you do.
+- `-port` / `-p`: int - pgwire TCP port (defaults to `5433`).
+- `-storage-addr`: string - gRPC address of the storage node (defaults to `127.0.0.1:50051`).
+
+Things that differ from PostgreSQL:
+
+- Only the simple query protocol is implemented. Drivers that default to the extended protocol need their simple protocol mode, for example `default_query_exec_mode=simple_protocol` for pgx. Extended protocol messages get SQLSTATE `0A000`, and the session stays usable.
+- Databases are selected with `USE <name>;`. The `database` connection parameter is honoured only when that database already exists.
+- There are no transactions. A query string with several statements runs them one by one and each commits on its own: when one fails, the statements before it stay applied and the ones after it are not run. PostgreSQL would roll the whole string back.
+
+---
+
+## 5. Integration Tests and PostgreSQL Comparison
+
+The SQL integration tests in `tests/` boot a real storage engine, gRPC storage server and wire server, then talk to them over TCP.
+
+`TestSQLRegression` is a differential test: it loads each fixture in `tests/testdata/sql/` into penguin **and** into a live PostgreSQL server, runs every query on both, and compares the results. No expected output is stored in the repository; PostgreSQL is the oracle.
+
+How the comparison works:
+
+- Rows are compared in order when the query has an `ORDER BY`, and as a multiset otherwise (duplicates count). An `ORDER BY` must be total, so add a unique tiebreaker such as `id` when the sort key can repeat.
+- Columns that PostgreSQL reports as numeric are compared by value (`120` matches `120.00`) with a relative tolerance of 1e-12, so formatting differences pass but single precision drift does not. All other columns are compared as exact text, so `'001'` does not match `'1'`.
+- SQL `NULL` only matches `NULL`; it never matches the text `'NULL'`.
+- When both sides fail, their SQLSTATE codes must match. Fixture statements (DDL and DML) are compared too, including command tags such as `INSERT 0 1`.
+- Each fixture gets its own database on the reference, named `penguin_ref_<name>_<run id>` and created with `C` collation. The run id is random per test process, so concurrent runs against one server do not collide. The database is dropped afterwards.
+
+Where the PostgreSQL reference comes from:
+
+| Setting | Behaviour |
+| --- | --- |
+| `PENGUIN_PG_DSN=postgres://user@host:port/db` | Use an existing server. CI does this with a service container. The role needs `CREATEDB` (or superuser), because each fixture creates and later drops its own database. Use a disposable instance, not a server holding real data. |
+| *(unset, Docker available)* | Start a throwaway `postgres:18-alpine` container, removed when the tests finish. Override the image with `PENGUIN_PG_IMAGE`. |
+| *(unset, no Docker, or `-short`)* | Queries run on penguin only and are reported as skipped. |
+| `PENGUIN_PG_REQUIRED=1` | Fail instead of skipping when no reference is available. |
+
+```bash
+# With Docker running, this is all you need:
+go test ./tests/ -run TestSQLRegression -v
+
+# Against an existing server:
+PENGUIN_PG_DSN=postgres://postgres@localhost:5432/postgres go test ./tests/
+```
+
+When penguin's numbers knowingly drift from PostgreSQL on a query (for example `FLOAT` being single precision), set `KnownDiff` on that case in `tests/sql_regression_test.go` with the reason. The case is reported as skipped only while everything else matches and numeric columns agree within a relative tolerance of 1e-6. Any other divergence still fails, such as an error on one side, missing rows, different text or a different command tag. The case also fails as soon as penguin matches exactly, so the entry gets removed.
+
+To add coverage, append a query to a scenario or add a new fixture and scenario. You never write expected output.

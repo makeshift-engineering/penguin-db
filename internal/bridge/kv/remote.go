@@ -103,13 +103,39 @@ func (r *RemoteKV) WriteBatch(ctx context.Context, ops []Op) error {
 	return mapGRPCError(err)
 }
 
-// mapGRPCError translates gRPC status codes to standard kv sentinel errors.
+// mapGRPCError translates gRPC status codes to kv errors, stripping the
+// "rpc error: code = ... desc = ..." framing. Each result wraps one of the
+// kv error classes (ErrUnavailable and the rest) for errors.Is. Except for
+// codes.Internal, the status message is kept for diagnostics; user facing
+// layers must not display it.
 func mapGRPCError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if status.Code(err) == codes.NotFound {
-		return ErrKeyNotFound
+
+	st, ok := status.FromError(err)
+	if !ok {
+		return err // not a gRPC error, pass through
 	}
-	return err
+
+	switch st.Code() {
+	case codes.NotFound:
+		return ErrKeyNotFound
+	case codes.Unavailable, codes.Aborted:
+		// The storage server reports Aborted while shutting down; both are
+		// retryable outages rather than server bugs.
+		return fmt.Errorf("%w: %s", ErrUnavailable, st.Message())
+	case codes.DeadlineExceeded:
+		return context.DeadlineExceeded
+	case codes.Canceled:
+		return context.Canceled
+	case codes.InvalidArgument:
+		return fmt.Errorf("%w: %s", ErrInvalidArgument, st.Message())
+	case codes.FailedPrecondition:
+		return fmt.Errorf("%w: %s", ErrPrecondition, st.Message())
+	case codes.Internal:
+		return ErrInternal
+	default:
+		return fmt.Errorf("%w: %s", ErrStorage, st.Message())
+	}
 }

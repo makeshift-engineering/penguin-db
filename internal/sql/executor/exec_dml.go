@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/codec"
@@ -44,7 +46,7 @@ func (e *Executor) execInsertValues(ctx context.Context, plan *planner.InsertPla
 
 	pkTypes, err := e.catalog.PKColumnTypes(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: getting PK types: %w", err)
+		return nil, wrapOp(err, "getting PK types")
 	}
 
 	// Handle snowflake ID sequence if needed.
@@ -66,12 +68,12 @@ func (e *Executor) execInsertValues(ctx context.Context, plan *planner.InsertPla
 		for i, expr := range rowExprs {
 			v, err := evalExpr(expr, row{})
 			if err != nil {
-				return nil, fmt.Errorf("executor: evaluating INSERT value: %w", err)
+				return nil, wrapOp(err, "evaluating INSERT value")
 			}
 			exprValues[i] = v
 		}
 
-		op, err := e.prepareInsertOp(ctx, plan.Database, plan.Table, schema, activeColumns, pkTypes, exprValues, plan.Columns, &nextSeq, seenKeys)
+		op, err := e.prepareInsertOp(ctx, plan.Database, plan.Table, schema, activeColumns, pkTypes, exprValues, plan.Columns, rowExprs, &nextSeq, seenKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -82,13 +84,13 @@ func (e *Executor) execInsertValues(ctx context.Context, plan *planner.InsertPla
 	if schema.HasSnowflakeID {
 		seqKey, err := encoding.EncodeCatalogSeqKey(plan.Database, plan.Table)
 		if err != nil {
-			return nil, fmt.Errorf("executor: encoding seq key: %w", err)
+			return nil, wrapOp(err, "encoding seq key")
 		}
 		ops = append(ops, kv.Op{Type: kv.OpPut, Key: seqKey, Value: encodeSequenceValue(nextSeq)})
 	}
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing INSERT: %w", err)
+		return nil, wrapOp(err, "writing INSERT")
 	}
 
 	return &Result{
@@ -101,7 +103,7 @@ func (e *Executor) execInsertValues(ctx context.Context, plan *planner.InsertPla
 func (e *Executor) execInsertSelect(ctx context.Context, plan *planner.InsertPlan) (*Result, error) {
 	queryResult, err := e.execQuery(ctx, plan.Source)
 	if err != nil {
-		return nil, fmt.Errorf("executor: executing INSERT ... SELECT source: %w", err)
+		return nil, wrapOp(err, "executing INSERT ... SELECT source")
 	}
 
 	schema := plan.Schema
@@ -109,7 +111,7 @@ func (e *Executor) execInsertSelect(ctx context.Context, plan *planner.InsertPla
 
 	pkTypes, err := e.catalog.PKColumnTypes(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: getting PK types: %w", err)
+		return nil, wrapOp(err, "getting PK types")
 	}
 
 	var nextSeq uint64
@@ -131,7 +133,7 @@ func (e *Executor) execInsertSelect(ctx context.Context, plan *planner.InsertPla
 				ErrColumnCountMismatch, len(srcRow), len(plan.Columns))
 		}
 
-		op, err := e.prepareInsertOp(ctx, plan.Database, plan.Table, schema, activeColumns, pkTypes, srcRow, plan.Columns, &nextSeq, seenKeys)
+		op, err := e.prepareInsertOp(ctx, plan.Database, plan.Table, schema, activeColumns, pkTypes, srcRow, plan.Columns, nil, &nextSeq, seenKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -141,13 +143,13 @@ func (e *Executor) execInsertSelect(ctx context.Context, plan *planner.InsertPla
 	if schema.HasSnowflakeID {
 		seqKey, err := encoding.EncodeCatalogSeqKey(plan.Database, plan.Table)
 		if err != nil {
-			return nil, fmt.Errorf("executor: encoding seq key: %w", err)
+			return nil, wrapOp(err, "encoding seq key")
 		}
 		ops = append(ops, kv.Op{Type: kv.OpPut, Key: seqKey, Value: encodeSequenceValue(nextSeq)})
 	}
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing INSERT ... SELECT: %w", err)
+		return nil, wrapOp(err, "writing INSERT ... SELECT")
 	}
 
 	return &Result{
@@ -167,12 +169,12 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 
 	prefix, err := encoding.EncodeScanPrefix(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix: %w", err)
+		return nil, wrapOp(err, "encoding scan prefix")
 	}
 
 	pkTypes, err := e.catalog.PKColumnTypes(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: getting PK types: %w", err)
+		return nil, wrapOp(err, "getting PK types")
 	}
 
 	activeCount := catalog.CountActiveColumns(schema)
@@ -180,7 +182,7 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 
 	allPairs, err := e.scanTableKVPairs(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning for UPDATE: %w", err)
+		return nil, wrapOp(err, "scanning for UPDATE")
 	}
 
 	type updateCandidate struct {
@@ -198,12 +200,12 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 	for _, pair := range allPairs {
 		encoded, err := codec.Decode(pair.value)
 		if err != nil {
-			return nil, fmt.Errorf("executor: decoding row: %w", err)
+			return nil, wrapOp(err, "decoding row")
 		}
 
 		vals, err := decodeRowToAny(encoded, activeCount, indexMap)
 		if err != nil {
-			return nil, fmt.Errorf("executor: converting row: %w", err)
+			return nil, wrapOp(err, "converting row")
 		}
 
 		r := row{values: vals}
@@ -223,12 +225,12 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 		for _, assign := range plan.Assignments {
 			v, err := evalExpr(assign.Value, r)
 			if err != nil {
-				return nil, fmt.Errorf("executor: evaluating SET value: %w", err)
+				return nil, withSpan(wrapOp(err, "evaluating SET value"), assign.Value.Span())
 			}
 
 			col := assign.Column
 			if err := validateColumnValue(col.Name, col.Type, col.VarcharLen, col.Nullable, v); err != nil {
-				return nil, err
+				return nil, withSpan(err, assign.Value.Span())
 			}
 			newVals[col.Index] = v
 		}
@@ -237,7 +239,7 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 		for i, col := range activeColumns {
 			cv, err := anyToColumnValue(newVals[i], col.Type)
 			if err != nil {
-				return nil, fmt.Errorf("executor: converting updated value for column %q: %w", col.Name, err)
+				return nil, wrapColumn(err, "converting updated value for column %q", col.Name)
 			}
 			colValues[i] = cv
 		}
@@ -245,7 +247,7 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 		codecRow := &codec.Row{Values: colValues}
 		newEncoded, err := codec.Encode(codecRow)
 		if err != nil {
-			return nil, fmt.Errorf("executor: encoding updated row: %w", err)
+			return nil, wrapOp(err, "encoding updated row")
 		}
 
 		newKey, err := e.buildRowKey(plan.Database, plan.Table, colValues, schema, activeColumns, pkTypes)
@@ -264,16 +266,29 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 		}
 	}
 
+	var pkSpan diagnostic.Span
+	for _, assign := range plan.Assignments {
+		for _, pkName := range schema.PrimaryKey {
+			if strings.EqualFold(assign.Column.Name, pkName) {
+				pkSpan = assign.Value.Span()
+				break
+			}
+		}
+		if pkSpan.Start.Line > 0 {
+			break
+		}
+	}
+
 	seenNewKeys := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
 		newKeyString := string(candidate.newKey)
 		if _, exists := seenNewKeys[newKeyString]; exists {
-			return nil, fmt.Errorf("%w: UPDATE produces duplicate primary key in %q.%q", ErrDuplicateKey, plan.Database, plan.Table)
+			return nil, withSpan(fmt.Errorf("%w: UPDATE produces duplicate primary key in %q.%q", ErrDuplicateKey, plan.Database, plan.Table), pkSpan)
 		}
 		seenNewKeys[newKeyString] = struct{}{}
 		if _, exists := existingKeys[newKeyString]; exists && !bytes.Equal(candidate.oldKey, candidate.newKey) {
 			if _, deleted := deletedKeys[newKeyString]; !deleted {
-				return nil, fmt.Errorf("%w: UPDATE target key already exists in %q.%q", ErrDuplicateKey, plan.Database, plan.Table)
+				return nil, withSpan(fmt.Errorf("%w: UPDATE target key already exists in %q.%q", ErrDuplicateKey, plan.Database, plan.Table), pkSpan)
 			}
 		}
 	}
@@ -290,7 +305,7 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 
 	if len(ops) > 0 {
 		if err := e.kv.WriteBatch(ctx, ops); err != nil {
-			return nil, fmt.Errorf("executor: writing UPDATE: %w", err)
+			return nil, wrapOp(err, "writing UPDATE")
 		}
 	}
 
@@ -307,13 +322,13 @@ func (e *Executor) execDelete(ctx context.Context, plan *planner.DeletePlan) (*R
 	defer mu.Unlock()
 
 	if _, err := e.catalog.GetTable(plan.Database, plan.Table); err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, wrapOp(err, "")
 	}
 
 	schema := plan.Schema
 	prefix, err := encoding.EncodeScanPrefix(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix: %w", err)
+		return nil, wrapOp(err, "encoding scan prefix")
 	}
 
 	activeCount := catalog.CountActiveColumns(schema)
@@ -321,7 +336,7 @@ func (e *Executor) execDelete(ctx context.Context, plan *planner.DeletePlan) (*R
 
 	candidates, err := e.scanTableKVPairs(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning for DELETE: %w", err)
+		return nil, wrapOp(err, "scanning for DELETE")
 	}
 
 	var ops []kv.Op
@@ -331,11 +346,11 @@ func (e *Executor) execDelete(ctx context.Context, plan *planner.DeletePlan) (*R
 		if plan.Where != nil {
 			encoded, err := codec.Decode(c.value)
 			if err != nil {
-				return nil, fmt.Errorf("executor: decoding row: %w", err)
+				return nil, wrapOp(err, "decoding row")
 			}
 			vals, err := decodeRowToAny(encoded, activeCount, indexMap)
 			if err != nil {
-				return nil, fmt.Errorf("executor: converting row: %w", err)
+				return nil, wrapOp(err, "converting row")
 			}
 			match, err := evalCond(plan.Where, row{values: vals})
 			if err != nil {
@@ -351,7 +366,7 @@ func (e *Executor) execDelete(ctx context.Context, plan *planner.DeletePlan) (*R
 
 	if len(ops) > 0 {
 		if err := e.kv.WriteBatch(ctx, ops); err != nil {
-			return nil, fmt.Errorf("executor: writing DELETE: %w", err)
+			return nil, wrapOp(err, "writing DELETE")
 		}
 	}
 
@@ -409,27 +424,31 @@ func (e *Executor) buildRowKey(db, table string, colValues []codec.ColumnValue, 
 	}
 	pkBytes, err := encoding.EncodePK(pkTypes, pkVals)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding PK: %w", err)
+		return nil, wrapOp(err, "encoding PK")
 	}
 	rowKey, err := encoding.EncodeRowKey(db, table, pkBytes)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding row key: %w", err)
+		return nil, wrapOp(err, "encoding row key")
 	}
 	return rowKey, nil
 }
 
 // prepareInsertOp validates column values, encodes a row, checks for duplicate primary keys, and returns a put Op.
-func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema *catalog.TableMeta, activeColumns []catalog.ColumnMeta, pkTypes []ast.DataTypeKind, rowValues []any, targetCols []planner.ResolvedColumn, nextSeq *uint64, seenKeys map[string]struct{}) (kv.Op, error) {
+func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema *catalog.TableMeta, activeColumns []catalog.ColumnMeta, pkTypes []ast.DataTypeKind, rowValues []any, targetCols []planner.ResolvedColumn, rowExprs []planner.ResolvedExpr, nextSeq *uint64, seenKeys map[string]struct{}) (kv.Op, error) {
 	colValues := make([]codec.ColumnValue, len(activeColumns))
 
 	for i, col := range targetCols {
 		val := rowValues[i]
+		var exprSpan diagnostic.Span
+		if i < len(rowExprs) && rowExprs[i] != nil {
+			exprSpan = rowExprs[i].Span()
+		}
 		if err := validateColumnValue(col.Name, col.Type, col.VarcharLen, col.Nullable, val); err != nil {
-			return kv.Op{}, err
+			return kv.Op{}, withSpan(err, exprSpan)
 		}
 		cv, err := anyToColumnValue(val, col.Type)
 		if err != nil {
-			return kv.Op{}, fmt.Errorf("executor: converting value for column %q: %w", col.Name, err)
+			return kv.Op{}, withSpan(wrapColumn(err, "converting value for column %q", col.Name), exprSpan)
 		}
 		colValues[col.Index] = cv
 	}
@@ -444,11 +463,11 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 			if activeColumns[i].DefaultValue != nil {
 				val, err := parseDefaultValue(*activeColumns[i].DefaultValue, activeColumns[i].Type)
 				if err != nil {
-					return kv.Op{}, fmt.Errorf("executor: parsing default value for column %q: %w", activeColumns[i].Name, err)
+					return kv.Op{}, wrapOp(err, "parsing default value for column %q", activeColumns[i].Name)
 				}
 				cv, err := anyToColumnValue(val, activeColumns[i].Type)
 				if err != nil {
-					return kv.Op{}, fmt.Errorf("executor: converting default value for column %q: %w", activeColumns[i].Name, err)
+					return kv.Op{}, wrapOp(err, "converting default value for column %q", activeColumns[i].Name)
 				}
 				colValues[i] = cv
 			} else {
@@ -460,7 +479,7 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 		}
 		value, err := columnValueToAny(colValues[i])
 		if err != nil {
-			return kv.Op{}, fmt.Errorf("executor: reading column %q: %w", activeColumns[i].Name, err)
+			return kv.Op{}, wrapOp(err, "reading column %q", activeColumns[i].Name)
 		}
 		if err := validateColumnValue(activeColumns[i].Name, activeColumns[i].Type, activeColumns[i].VarcharLen, !activeColumns[i].NotNull, value); err != nil {
 			return kv.Op{}, err
@@ -470,7 +489,7 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 	codecRow := &codec.Row{Values: colValues}
 	encoded, err := codec.Encode(codecRow)
 	if err != nil {
-		return kv.Op{}, fmt.Errorf("executor: encoding row: %w", err)
+		return kv.Op{}, wrapOp(err, "encoding row")
 	}
 
 	rowKey, err := e.buildRowKey(db, table, colValues, schema, activeColumns, pkTypes)
@@ -480,17 +499,34 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 
 	_, err = e.kv.Get(ctx, rowKey)
 	if err == nil {
-		return kv.Op{}, fmt.Errorf("%w: key already exists in %q.%q", ErrDuplicateKey, db, table)
+		dupErr := fmt.Errorf("%w: key already exists in %q.%q", ErrDuplicateKey, db, table)
+		return kv.Op{}, withSpan(dupErr, findPKSpan(targetCols, schema.PrimaryKey, rowExprs))
 	}
 	if _, exists := seenKeys[string(rowKey)]; exists {
-		return kv.Op{}, fmt.Errorf("%w: key appears more than once in %q.%q", ErrDuplicateKey, db, table)
+		dupMultiErr := fmt.Errorf("%w: key appears more than once in %q.%q", ErrDuplicateKey, db, table)
+		return kv.Op{}, withSpan(dupMultiErr, findPKSpan(targetCols, schema.PrimaryKey, rowExprs))
 	}
 	seenKeys[string(rowKey)] = struct{}{}
 	if !errors.Is(err, kv.ErrKeyNotFound) {
-		return kv.Op{}, fmt.Errorf("executor: checking PK existence: %w", err)
+		return kv.Op{}, wrapOp(err, "checking PK existence")
 	}
 
 	return kv.Op{Type: kv.OpPut, Key: rowKey, Value: encoded}, nil
+}
+
+// findPKSpan returns the source span of the first primary key expression in
+// rowExprs, or a zero span if unavailable (e.g. INSERT ... SELECT).
+func findPKSpan(targetCols []planner.ResolvedColumn, pkCols []string, rowExprs []planner.ResolvedExpr) diagnostic.Span {
+	for i, col := range targetCols {
+		for _, pkName := range pkCols {
+			if strings.EqualFold(col.Name, pkName) && i < len(rowExprs) && rowExprs[i] != nil {
+				if sp := rowExprs[i].Span(); sp.Start.Line > 0 {
+					return sp
+				}
+			}
+		}
+	}
+	return diagnostic.Span{}
 }
 
 // extractPKValues extracts primary key column values from a row's codec.ColumnValue slice.
@@ -510,7 +546,7 @@ func (e *Executor) extractPKValues(colValues []codec.ColumnValue, schema *catalo
 			}
 			v, err := columnValueToAny(colValues[j])
 			if err != nil {
-				return nil, fmt.Errorf("executor: reading PK column %q: %w", pkName, err)
+				return nil, wrapOp(err, "reading PK column %q", pkName)
 			}
 			if v == nil {
 				return nil, fmt.Errorf("%w: column %q", ErrNullPrimaryKey, pkName)
@@ -534,14 +570,14 @@ func (e *Executor) extractPKValues(colValues []codec.ColumnValue, schema *catalo
 func (e *Executor) readSequence(ctx context.Context, db, table string) (uint64, error) {
 	seqKey, err := encoding.EncodeCatalogSeqKey(db, table)
 	if err != nil {
-		return 0, fmt.Errorf("executor: encoding seq key: %w", err)
+		return 0, wrapOp(err, "encoding seq key")
 	}
 	seqBytes, err := e.kv.Get(ctx, seqKey)
 	if errors.Is(err, kv.ErrKeyNotFound) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("executor: reading seq counter: %w", err)
+		return 0, wrapOp(err, "reading seq counter")
 	}
 	return decodeSequenceValue(seqBytes)
 }
@@ -572,11 +608,7 @@ func parseDefaultValue(raw string, typ ast.DataTypeKind) (any, error) {
 	case ast.TypeBoolean:
 		return strconv.ParseBool(raw)
 	case ast.TypeTimestamp:
-		t, err := time.Parse(time.RFC3339Nano, raw)
-		if err == nil {
-			return t, nil
-		}
-		return time.Parse("2006-01-02 15:04:05", raw)
+		return planner.ParseTimestamp(raw)
 	default:
 		return nil, fmt.Errorf("unsupported default value type %d", typ)
 	}

@@ -18,6 +18,26 @@ import (
 // to compare against.
 var ErrKeyNotFound = errors.New("kv: key not found")
 
+// Error classes for failures of a remote store. Errors returned by
+// [RemoteKV] wrap one of these, so callers classify them with errors.Is
+// instead of matching message text. The wrapping error may carry the
+// server's message, which can hold internal details such as dial addresses
+// and must not be shown to end users as is.
+var (
+	// ErrUnavailable means the storage server could not be reached or is
+	// shutting down. The request may succeed if retried.
+	ErrUnavailable = errors.New("kv: storage server unavailable")
+	// ErrInvalidArgument means the storage server rejected the request.
+	ErrInvalidArgument = errors.New("kv: invalid argument")
+	// ErrPrecondition means the storage server is not in a state to serve
+	// the request.
+	ErrPrecondition = errors.New("kv: precondition failed")
+	// ErrInternal means the storage server failed internally.
+	ErrInternal = errors.New("kv: internal storage error")
+	// ErrStorage is any other storage server failure.
+	ErrStorage = errors.New("kv: storage error")
+)
+
 // OpType distinguishes the two kinds of operations within a [WriteBatch].
 type OpType byte
 
