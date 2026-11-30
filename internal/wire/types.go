@@ -2,7 +2,9 @@ package wire
 
 import (
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
@@ -16,6 +18,7 @@ const (
 	OIDText      int32 = 25   // Text string / Variable length character
 	OIDFloat4    int32 = 700  // Single precision floating-point
 	OIDFloat8    int32 = 701  // Double precision floating-point
+	OIDVarchar   int32 = 1043 // Variable length character with a limit
 	OIDTimestamp int32 = 1114 // Timestamp without timezone
 	OIDNumeric   int32 = 1700 // Arbitrary precision numeric / decimal
 )
@@ -39,7 +42,9 @@ func MapASTTypeToOID(kind ast.DataTypeKind) TypeInfo {
 		return TypeInfo{OID: OIDFloat8, Size: 8}
 	case ast.TypeDecimal:
 		return TypeInfo{OID: OIDNumeric, Size: -1}
-	case ast.TypeVarchar, ast.TypeText:
+	case ast.TypeVarchar:
+		return TypeInfo{OID: OIDVarchar, Size: -1}
+	case ast.TypeText:
 		return TypeInfo{OID: OIDText, Size: -1}
 	case ast.TypeBoolean:
 		return TypeInfo{OID: OIDBool, Size: 1}
@@ -69,9 +74,9 @@ func FormatColumnValue(val any) ([]byte, bool) {
 	case int64:
 		return fmt.Appendf(nil, "%d", v), false
 	case float32:
-		return []byte(strconv.FormatFloat(float64(v), 'f', -1, 32)), false
+		return []byte(formatFloat(float64(v), 32)), false
 	case float64:
-		return []byte(strconv.FormatFloat(v, 'f', -1, 64)), false
+		return []byte(formatFloat(v, 64)), false
 	case string:
 		return []byte(v), false
 	case time.Time:
@@ -81,4 +86,33 @@ func FormatColumnValue(val any) ([]byte, bool) {
 	default:
 		return []byte(fmt.Sprintf("%v", v)), false
 	}
+}
+
+// formatFloat renders a float the way PostgreSQL 12 and later do: the
+// shortest text that round-trips, switching to exponent notation when the
+// decimal exponent is below -4 or at least 15 (float8) or 6 (float4), and
+// spelling the special values Infinity, -Infinity and NaN.
+func formatFloat(v float64, bitSize int) string {
+	switch {
+	case math.IsNaN(v):
+		return "NaN"
+	case math.IsInf(v, 1):
+		return "Infinity"
+	case math.IsInf(v, -1):
+		return "-Infinity"
+	}
+	exact := strconv.FormatFloat(v, 'e', -1, bitSize)
+	mantissa, expText, _ := strings.Cut(exact, "e")
+	exp, err := strconv.Atoi(expText)
+	if err != nil || mantissa == "0" || mantissa == "-0" {
+		return strconv.FormatFloat(v, 'f', -1, bitSize)
+	}
+	maxExp := 15
+	if bitSize == 32 {
+		maxExp = 6
+	}
+	if exp < -4 || exp >= maxExp {
+		return exact
+	}
+	return strconv.FormatFloat(v, 'f', -1, bitSize)
 }

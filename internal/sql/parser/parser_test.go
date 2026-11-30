@@ -1048,6 +1048,24 @@ func TestGrammar_CreateTable(t *testing.T) {
 				},
 			})
 	})
+	t.Run("PostgreSQL short type names, which stay usable as identifiers", func(t *testing.T) {
+		requireAST(t,
+			`CREATE TABLE int8 (bool bool, a int4, b INT8, c float4, d Float8);`,
+			&ast.Program{
+				Statements: []ast.Statement{
+					&ast.CreateTableStmt{
+						Table: &ast.Identifier{Name: "int8"},
+						Columns: []*ast.ColumnDef{
+							{Name: "bool", Type: &ast.DataType{Kind: ast.TypeBoolean}},
+							{Name: "a", Type: &ast.DataType{Kind: ast.TypeInt}},
+							{Name: "b", Type: &ast.DataType{Kind: ast.TypeBigInt}},
+							{Name: "c", Type: &ast.DataType{Kind: ast.TypeFloat}},
+							{Name: "d", Type: &ast.DataType{Kind: ast.TypeDouble}},
+						},
+					},
+				},
+			})
+	})
 }
 
 // TestGrammar_DDLErrors validates errors in DDL statements: CREATE TABLE,

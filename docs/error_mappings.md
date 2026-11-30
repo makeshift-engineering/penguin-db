@@ -105,6 +105,9 @@ Planner diagnostics occur during AST lowering, scope resolution, type validation
 | `[E3045]` | `CodeNullInList` | `01000` | `warning` | Warning: `NULL` literal inside `IN (...)` or `NOT IN (...)` list. | `SELECT * FROM t WHERE id IN (1, NULL);` |
 | `[E3046]` | `CodeNullAggregate` | `01000` | `warning` | Warning: Aggregate function invoked with a `NULL` literal argument. | `SELECT SUM(NULL) FROM t;` |
 | `[E3047]` | `CodeMalformedAST` | `XX000` | `internal_error` | AST node missing required operands or payload. | Parser AST generation bug |
+| `[E3048]` | `CodeOrderByNotInDistinct` | `42P10` | `invalid_column_reference` | `SELECT DISTINCT` is sorted by an expression that is not in its select list. | `SELECT DISTINCT a FROM t ORDER BY b;` |
+| `[E3049]` | `CodeInvalidTimestamp` | `22007` | `invalid_datetime_format` | A string literal used as a `TIMESTAMP` is not a valid timestamp. | `SELECT * FROM t WHERE ts = 'yesterday';` |
+| `[E3050]` | `CodeTimestampOutOfRange` | `22008` | `datetime_field_overflow` | A `TIMESTAMP` literal lies outside the storable range (about 1678 to 2262). | `INSERT INTO t (ts) VALUES ('3000-01-01');` |
 
 ---
 
@@ -130,6 +133,10 @@ Executor diagnostics occur at runtime when queries or data modifications interac
 | `[E4014]` | `CodeNumericOverflow` | `22003` | `numeric_value_out_of_range` | Integer arithmetic or negation exceeded the supported 32-bit or 64-bit integer range. | `UPDATE t SET id = id + 1;` *(when id is MaxInt32)* |
 | `[E4015]` | `CodePKColumnNotFound` | `42703` | `undefined_column` | Primary key constraint in `CREATE TABLE` references a column not present in the column definitions. | `CREATE TABLE t (id INT, PRIMARY KEY (missing));` |
 | `[E4016]` | `CodeSchemaViolation` | `42P16` | `invalid_table_definition` | DDL operation violated a structural schema constraint in the catalog. | Structural DDL constraint violation |
+
+`CodeUnknown` (`4999`) is not a diagnostic. `executor.ErrorCode` returns it for errors that are not SQL errors, which the wire layer then classifies as described in [Infrastructure errors](#infrastructure-errors).
+
+A code with no entry in `diagCodeToSQLSTATE` is reported as `XX000` (`internal_error`), since a missing mapping is a gap in the table rather than a user mistake. `TestDiagCodeToSQLSTATE_AllCodesMapped` reads every `diagnostic.Code` constant in the SQL packages and fails when one is unmapped, so add the mapping (and a row here) together with any new code.
 
 ---
 
@@ -157,6 +164,25 @@ LINE 1: SELECT 10 / 0;
 DETAIL:   SELECT 10 / 0;
                     ^^
 ```
+
+### Infrastructure errors
+
+Errors that are not SQL errors carry no `[E####]` code. Their text can hold internal details such as dial addresses, so it is never sent; the client gets a fixed message instead. Storage failures are told apart by the `kv` error class they wrap (checked with `errors.Is`), never by their text:
+
+| Cause | SQLSTATE | Message |
+| :--- | :--- | :--- |
+| Context deadline exceeded | `57014` (`query_canceled`) | `query execution timed out` |
+| Context canceled | `57014` (`query_canceled`) | `query execution canceled` |
+| `kv.ErrUnavailable` (gRPC `Unavailable`, or `Aborted` while the server shuts down) | `08006` (`connection_failure`) | `storage server unavailable` |
+| `kv.ErrInvalidArgument` (gRPC `InvalidArgument`) | `22023` (`invalid_parameter_value`) | `invalid argument` |
+| `kv.ErrPrecondition` (gRPC `FailedPrecondition`) | `55000` (`object_not_in_prerequisite_state`) | `precondition failed` |
+| `kv.ErrInternal` (gRPC `Internal`) | `XX000` (`internal_error`) | `internal storage error` |
+| `kv.ErrStorage` (any other gRPC code) | `XX000` (`internal_error`) | `storage service error` |
+| Anything else | `XX000` (`internal_error`) | `internal server error` |
+
+### Protocol support
+
+Only the simple query protocol is implemented. A message of the extended query protocol (Parse, Bind, Describe, Execute, Close) gets one `ErrorResponse` with SQLSTATE `0A000`, and every following message is skipped until the next `Sync`, which gets the `ReadyForQuery`. Clients such as pgx need their simple protocol mode (`default_query_exec_mode=simple_protocol`).
 
 ---
 

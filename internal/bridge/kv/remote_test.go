@@ -244,9 +244,12 @@ func TestMapGRPCError(t *testing.T) {
 		{"not found", status.Error(codes.NotFound, "missing"), ErrKeyNotFound, ""},
 		{"deadline", status.Error(codes.DeadlineExceeded, "slow"), context.DeadlineExceeded, ""},
 		{"canceled", status.Error(codes.Canceled, "bye"), context.Canceled, ""},
-		{"unavailable", status.Error(codes.Unavailable, "dial failed"), nil, "kv: storage server unavailable: "},
-		{"aborted on shutdown", status.Error(codes.Aborted, "server is shutting down"), nil, "kv: storage server unavailable: "},
-		{"internal hides message", status.Error(codes.Internal, "secret"), nil, "kv: internal storage error"},
+		{"unavailable", status.Error(codes.Unavailable, "dial failed"), ErrUnavailable, "kv: storage server unavailable: "},
+		{"aborted on shutdown", status.Error(codes.Aborted, "server is shutting down"), ErrUnavailable, "kv: storage server unavailable: "},
+		{"invalid argument", status.Error(codes.InvalidArgument, "key too large"), ErrInvalidArgument, "kv: invalid argument: "},
+		{"precondition", status.Error(codes.FailedPrecondition, "closed"), ErrPrecondition, "kv: precondition failed: "},
+		{"internal hides message", status.Error(codes.Internal, "secret"), ErrInternal, "kv: internal storage error"},
+		{"other code", status.Error(codes.ResourceExhausted, "quota"), ErrStorage, "kv: storage error: "},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,6 +259,9 @@ func TestMapGRPCError(t *testing.T) {
 			}
 			if tc.wantPrefix != "" && !strings.HasPrefix(got.Error(), tc.wantPrefix) {
 				t.Fatalf("expected prefix %q, got %q", tc.wantPrefix, got.Error())
+			}
+			if strings.Contains(got.Error(), "secret") {
+				t.Fatalf("internal status message leaked: %q", got.Error())
 			}
 			if strings.Contains(got.Error(), "rpc error") {
 				t.Fatalf("gRPC framing leaked: %q", got.Error())

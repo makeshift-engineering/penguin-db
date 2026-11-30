@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/kv"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/executor"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/lexer"
@@ -14,10 +14,30 @@ import (
 	"github.com/makeshift-engineering/penguin-db/internal/sql/planner"
 )
 
+// fallbackSQLSTATE is reported for a diagnostic code with no mapping. It is
+// internal_error because an unmapped code is a gap in this table, not a
+// mistake by the user.
+const fallbackSQLSTATE = "XX000"
+
 // diagCodeToSQLSTATE maps PenguinDB diagnostic codes to PostgreSQL SQLSTATE
 // codes. Lexer and parser codes map to 42601 (syntax_error). Planner codes
 // are mapped to granular SQLSTATE values matching PostgreSQL conventions.
 func diagCodeToSQLSTATE(code diagnostic.Code) string {
+	state, _ := lookupSQLSTATE(code)
+	return state
+}
+
+// lookupSQLSTATE is diagCodeToSQLSTATE that also reports whether code has
+// an explicit mapping.
+func lookupSQLSTATE(code diagnostic.Code) (string, bool) {
+	state := sqlstateFor(code)
+	if state == "" {
+		return fallbackSQLSTATE, false
+	}
+	return state, true
+}
+
+func sqlstateFor(code diagnostic.Code) string {
 	switch code {
 	// Lexer (1000-1999)
 	case lexer.CodeUnexpectedChar:
@@ -111,6 +131,12 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 		return "42P10" // invalid_column_reference
 	case planner.CodeOrdinalOutOfRange:
 		return "42P10" // invalid_column_reference
+	case planner.CodeOrderByNotInDistinct:
+		return "42P10" // invalid_column_reference
+	case planner.CodeInvalidTimestamp:
+		return "22007" // invalid_datetime_format
+	case planner.CodeTimestampOutOfRange:
+		return "22008" // datetime_field_overflow
 	case planner.CodeAggregateInJoin:
 		return "42803" // grouping_error
 	case planner.CodeNonOrderableType:
@@ -164,7 +190,7 @@ func diagCodeToSQLSTATE(code diagnostic.Code) string {
 		return "XX000" // internal_error
 
 	default:
-		return "42000" // syntax_error_or_access_rule_violation
+		return ""
 	}
 }
 
@@ -261,54 +287,35 @@ func execErrToWireError(err error) *WireError {
 		we.Code = "57014" // query_canceled
 		we.Message = "query execution canceled"
 	default:
-		if code := executor.ErrorCode(err); code != diagnostic.Code(4999) {
+		if code := executor.ErrorCode(err); code != executor.CodeUnknown {
 			we.Code = diagCodeToSQLSTATE(code)
 			we.Message = fmt.Sprintf("[E%d] %s", int(code), executor.CleanErrorMessage(err))
 		} else {
-			we.Message = sanitiseInternalError(err)
-			switch we.Message {
-			case "storage server unavailable":
-				// Retryable outage of the backing store, distinct from a server bug.
-				we.Code = "08006" // connection_failure
-			case "invalid argument":
-				we.Code = "22023" // invalid_parameter_value
-			default:
-				we.Code = "XX000" // internal_error
-			}
+			we.Code, we.Message = classifyInternalError(err)
 		}
 	}
 
 	return we
 }
 
-// sanitiseInternalError returns a generic message for unexpected errors,
-// preventing internal implementation details from leaking to the client.
-func sanitiseInternalError(err error) string {
-	if err == nil {
-		return "internal server error"
+// classifyInternalError picks the SQLSTATE and a fixed, user safe message for
+// an error that is not a SQL error. Storage errors are told apart by the kv
+// error classes they wrap; their own text may hold internal details such as
+// dial addresses, so it is never shown.
+func classifyInternalError(err error) (code, message string) {
+	switch {
+	case errors.Is(err, kv.ErrUnavailable):
+		// Retryable outage of the backing store, distinct from a server bug.
+		return "08006", "storage server unavailable" // connection_failure
+	case errors.Is(err, kv.ErrInvalidArgument):
+		return "22023", "invalid argument" // invalid_parameter_value
+	case errors.Is(err, kv.ErrPrecondition):
+		return "55000", "precondition failed" // object_not_in_prerequisite_state
+	case errors.Is(err, kv.ErrInternal):
+		return "XX000", "internal storage error"
+	case errors.Is(err, kv.ErrStorage):
+		return "XX000", "storage service error"
+	default:
+		return "XX000", "internal server error"
 	}
-
-	msg := executor.CleanErrorMessage(err)
-
-	// If the message contains gRPC error traces, sanitize them
-	if strings.Contains(msg, "rpc error:") || strings.Contains(msg, "grpc.") {
-		if strings.Contains(msg, "unavailable") || strings.Contains(msg, "connection refused") {
-			return "storage server unavailable"
-		}
-		return "storage service error"
-	}
-
-	// Check for well-known user-safe error messages.
-	for _, safe := range []string{
-		"storage server unavailable",
-		"precondition failed",
-		"invalid argument",
-		"internal storage error",
-	} {
-		if strings.Contains(msg, safe) {
-			return safe
-		}
-	}
-
-	return "internal server error"
 }

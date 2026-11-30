@@ -1,9 +1,14 @@
 package tests
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/makeshift-engineering/penguin-db/internal/wire"
 )
@@ -59,6 +64,97 @@ func TestSQLProtocol_TerminateConnection(t *testing.T) {
 	_, err := conn.Read(dummyBuf[:])
 	if err == nil {
 		t.Fatalf("expected TCP socket connection to be closed by server, but read succeeded: %v", dummyBuf)
+	}
+}
+
+// TestSQLProtocol_PgxClient drives penguin with a real client library. pgx
+// is used in simple protocol mode, the only one penguin implements, and the
+// test checks that the extended protocol fails cleanly without breaking the
+// session.
+func TestSQLProtocol_PgxClient(t *testing.T) {
+	_, pgAddr, cleanup := setupIntegrationServer(t)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg, err := pgx.ParseConfig("postgres://penguin@" + pgAddr + "/penguin?sslmode=disable")
+	if err != nil {
+		t.Fatalf("parsing pgx config: %v", err)
+	}
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("pgx connect: %v", err)
+	}
+	defer conn.Close(ctx)
+
+	// Ping sends "-- ping", which must get EmptyQueryResponse.
+	if err := conn.Ping(ctx); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+
+	if _, err := conn.Exec(ctx, "CREATE DATABASE pgx_db; USE pgx_db;"); err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "CREATE TABLE items (id INT PRIMARY KEY, name VARCHAR(20), price DOUBLE, active BOOLEAN);"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	tag, err := conn.Exec(ctx, "INSERT INTO items VALUES (1, 'apple', 1.5, TRUE), (2, 'pear', NULL, FALSE);")
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if !tag.Insert() || tag.RowsAffected() != 2 {
+		t.Fatalf("expected INSERT of 2 rows, got %q", tag)
+	}
+
+	type item struct {
+		id     int32
+		name   string
+		price  *float64
+		active bool
+	}
+	rows, err := conn.Query(ctx, "SELECT id, name, price, active FROM items ORDER BY id;")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	var got []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.name, &it.price, &it.active); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got = append(got, it)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	if len(got) != 2 || got[0].id != 1 || got[0].name != "apple" || got[0].price == nil || *got[0].price != 1.5 || !got[0].active ||
+		got[1].id != 2 || got[1].name != "pear" || got[1].price != nil || got[1].active {
+		t.Fatalf("unexpected rows: %+v", got)
+	}
+	if names := []string{"id", "name", "price", "active"}; len(rows.FieldDescriptions()) == len(names) {
+		for i, fd := range rows.FieldDescriptions() {
+			if fd.Name != names[i] {
+				t.Errorf("column %d: expected name %q, got %q", i+1, names[i], fd.Name)
+			}
+		}
+	}
+
+	var pgErr *pgconn.PgError
+	if _, err := conn.Exec(ctx, "SELECT * FROM missing;"); !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
+		t.Fatalf("expected undefined_table (42P01), got %v", err)
+	}
+
+	// The extended protocol is not implemented. It must fail with
+	// feature_not_supported and leave the connection usable. pgx falls back
+	// to the simple protocol when there are no arguments, so pass one.
+	if _, err := conn.Exec(ctx, "SELECT id FROM items WHERE id = $1;", pgx.QueryExecModeExec, 1); !errors.As(err, &pgErr) || pgErr.Code != "0A000" {
+		t.Fatalf("expected feature_not_supported (0A000) from the extended protocol, got %v", err)
+	}
+	var count int64
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM items;").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected the session to keep working after the extended protocol error, got count=%d err=%v", count, err)
 	}
 }
 

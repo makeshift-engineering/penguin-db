@@ -28,10 +28,10 @@ func (e *Executor) execCreateDatabase(ctx context.Context, plan *planner.CreateD
 	}
 	ops, err := catalog.BuildCreateDatabaseOps(meta)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building CREATE DATABASE ops: %w", err)
+		return nil, wrapOp(err, "building CREATE DATABASE ops")
 	}
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing CREATE DATABASE: %w", err)
+		return nil, wrapOp(err, "writing CREATE DATABASE")
 	}
 	e.catalog.ApplyCreateDatabase(meta)
 
@@ -76,7 +76,7 @@ func (e *Executor) execDropDatabase(ctx context.Context, plan *planner.DropDatab
 
 	ops, err := catalog.BuildDropDatabaseOps(plan.Name, plan.Tables)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building DROP DATABASE ops: %w", err)
+		return nil, wrapOp(err, "building DROP DATABASE ops")
 	}
 
 	// Delete all user data rows for each table in the database.
@@ -88,7 +88,7 @@ func (e *Executor) execDropDatabase(ctx context.Context, plan *planner.DropDatab
 	}
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing DROP DATABASE: %w", err)
+		return nil, wrapOp(err, "writing DROP DATABASE")
 	}
 	e.catalog.ApplyDropDatabase(plan.Name)
 
@@ -109,14 +109,14 @@ func (e *Executor) execCreateTable(ctx context.Context, plan *planner.CreateTabl
 
 	ops, err := catalog.BuildCreateTableOps(e.catalog, plan.Schema)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building CREATE TABLE ops: %w", err)
+		return nil, wrapOp(err, "building CREATE TABLE ops")
 	}
 
 	// If the table has a snowflake ID, initialise the sequence counter to 0.
 	if plan.Schema.HasSnowflakeID {
 		seqKey, err := encoding.EncodeCatalogSeqKey(plan.Database, plan.Table)
 		if err != nil {
-			return nil, fmt.Errorf("executor: encoding seq key: %w", err)
+			return nil, wrapOp(err, "encoding seq key")
 		}
 		ops = append(ops, kv.Op{
 			Type:  kv.OpPut,
@@ -126,7 +126,7 @@ func (e *Executor) execCreateTable(ctx context.Context, plan *planner.CreateTabl
 	}
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing CREATE TABLE: %w", err)
+		return nil, wrapOp(err, "writing CREATE TABLE")
 	}
 	e.catalog.ApplyCreateTable(plan.Schema)
 
@@ -151,7 +151,7 @@ func (e *Executor) execDropTable(ctx context.Context, plan *planner.DropTablePla
 
 	ops, err := catalog.BuildDropTableOps(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building DROP TABLE ops: %w", err)
+		return nil, wrapOp(err, "building DROP TABLE ops")
 	}
 
 	// Delete all user data rows for the table.
@@ -162,12 +162,12 @@ func (e *Executor) execDropTable(ctx context.Context, plan *planner.DropTablePla
 
 	seqKey, err := encoding.EncodeCatalogSeqKey(plan.Database, plan.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding seq key: %w", err)
+		return nil, wrapOp(err, "encoding seq key")
 	}
 	ops = append(ops, kv.Op{Type: kv.OpDelete, Key: seqKey})
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing DROP TABLE: %w", err)
+		return nil, wrapOp(err, "writing DROP TABLE")
 	}
 	e.catalog.ApplyDropTable(plan.Database, plan.Table)
 
@@ -185,10 +185,10 @@ func (e *Executor) execAlterTable(ctx context.Context, plan *planner.AlterTableP
 
 	ops, finalMeta, err := catalog.BuildAlterTableOps(plan.OldSchema, plan.NewSchema)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building ALTER TABLE ops: %w", err)
+		return nil, wrapOp(err, "building ALTER TABLE ops")
 	}
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing ALTER TABLE: %w", err)
+		return nil, wrapOp(err, "writing ALTER TABLE")
 	}
 	e.catalog.ApplyAlterTable(finalMeta)
 
@@ -213,31 +213,31 @@ func (e *Executor) execRenameTable(ctx context.Context, plan *planner.RenameTabl
 	// Read the current sequence counter value, if any.
 	seqKey, err := encoding.EncodeCatalogSeqKey(plan.Database, plan.OldName)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding seq key: %w", err)
+		return nil, wrapOp(err, "encoding seq key")
 	}
 	var seqValue []byte
 	seqValue, err = e.kv.Get(ctx, seqKey)
 	if err != nil && !errors.Is(err, kv.ErrKeyNotFound) {
-		return nil, fmt.Errorf("executor: reading seq counter: %w", err)
+		return nil, wrapOp(err, "reading seq counter")
 	}
 
 	ops, err := catalog.BuildRenameTableOps(plan.Database, plan.OldName, plan.NewName, plan.Schema, seqValue)
 	if err != nil {
-		return nil, fmt.Errorf("executor: building RENAME TABLE ops: %w", err)
+		return nil, wrapOp(err, "building RENAME TABLE ops")
 	}
 
 	// Update existing row keys to the new table name prefix.
 	oldPrefix, err := encoding.EncodeScanPrefix(plan.Database, plan.OldName)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", plan.Database, plan.OldName, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", plan.Database, plan.OldName)
 	}
 	newPrefix, err := encoding.EncodeScanPrefix(plan.Database, plan.NewName)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", plan.Database, plan.NewName, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", plan.Database, plan.NewName)
 	}
 	iter, err := e.kv.Scan(ctx, oldPrefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning rows for rename: %w", err)
+		return nil, wrapOp(err, "scanning rows for rename")
 	}
 	defer iter.Close()
 
@@ -256,11 +256,11 @@ func (e *Executor) execRenameTable(ctx context.Context, plan *planner.RenameTabl
 		}
 	}
 	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("executor: scanning rows for rename: %w", err)
+		return nil, wrapOp(err, "scanning rows for rename")
 	}
 
 	if err := e.kv.WriteBatch(ctx, ops); err != nil {
-		return nil, fmt.Errorf("executor: writing RENAME TABLE: %w", err)
+		return nil, wrapOp(err, "writing RENAME TABLE")
 	}
 	e.catalog.ApplyRenameTable(plan.Database, plan.OldName, plan.NewName, plan.Schema)
 
@@ -274,11 +274,11 @@ func (e *Executor) execRenameTable(ctx context.Context, plan *planner.RenameTabl
 func (e *Executor) appendTableDeleteOps(ctx context.Context, ops []kv.Op, db, table string) ([]kv.Op, error) {
 	prefix, err := encoding.EncodeScanPrefix(db, table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", db, table, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", db, table)
 	}
 	iter, err := e.kv.Scan(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning rows for %q.%q: %w", db, table, err)
+		return nil, wrapOp(err, "scanning rows for %q.%q", db, table)
 	}
 	defer iter.Close()
 
@@ -289,7 +289,7 @@ func (e *Executor) appendTableDeleteOps(ctx context.Context, ops []kv.Op, db, ta
 		}
 	}
 	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("executor: scanning rows for %q.%q: %w", db, table, err)
+		return nil, wrapOp(err, "scanning rows for %q.%q", db, table)
 	}
 	return ops, nil
 }

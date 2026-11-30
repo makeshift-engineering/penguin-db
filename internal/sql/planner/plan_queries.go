@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -75,9 +76,9 @@ func (pc *planContext) planSelect(stmt *ast.SelectStmt) (*QueryPlan, error) {
 		if err != nil {
 			return nil, err
 		}
-		aggNode := findAggregateNode(root)
+		aggNode, _ := root.(*AggregateNode)
 		if stmt.OrderBy != nil {
-			root, err = pc.buildSortPlan(root, scope, items, stmt.OrderBy, isAggregate, groupCols)
+			root, err = pc.buildSortPlan(root, scope, items, stmt.OrderBy, isAggregate, stmt.Distinct, groupCols)
 			if err != nil {
 				return nil, err
 			}
@@ -98,7 +99,7 @@ func (pc *planContext) planSelect(stmt *ast.SelectStmt) (*QueryPlan, error) {
 		return nil, pc.errorf(havingSpan, CodeMissingGroupBy, "HAVING requires GROUP BY or an aggregate function")
 	default:
 		if stmt.OrderBy != nil {
-			root, err = pc.buildSortPlan(root, scope, items, stmt.OrderBy, isAggregate, groupCols)
+			root, err = pc.buildSortPlan(root, scope, items, stmt.OrderBy, isAggregate, stmt.Distinct, groupCols)
 			if err != nil {
 				return nil, err
 			}
@@ -362,8 +363,8 @@ func outputColumns(items []ProjectItem) []OutputColumn {
 
 // buildAggregatePlan validates that every SELECT-list item and the HAVING
 // condition (if any) are legal under the resolved grouping (see
-// aggregate.go), and wraps root in an AggregateNode and, if HAVING was
-// present, a FilterNode on top of it. groupExprs and groupCols are
+// aggregate.go), and wraps root in an AggregateNode that also evaluates
+// HAVING per group. groupExprs and groupCols are
 // resolved by planSelect before this call so buildSortPlan can share them.
 func (pc *planContext) buildAggregatePlan(
 	root RelNode, groupExprs []ResolvedExpr, groupCols []ResolvedColumn, items []ProjectItem, itemSpans []diagnostic.Span, having ResolvedCond, havingSpan diagnostic.Span,
@@ -379,19 +380,9 @@ func (pc *planContext) buildAggregatePlan(
 		}
 	}
 
-	return &AggregateNode{Input: root, GroupBy: groupExprs, Aggregates: items, Having: having}, nil
-}
-
-// findAggregateNode searches a RelNode subtree for the underlying AggregateNode.
-func findAggregateNode(node RelNode) *AggregateNode {
-	switch n := node.(type) {
-	case *AggregateNode:
-		return n
-	case *FilterNode:
-		return findAggregateNode(n.Input)
-	default:
-		return nil
-	}
+	// Aggregates gets its own copy: buildSortPlan may append hidden ORDER BY
+	// keys to it, and those must never show up in the caller's items.
+	return &AggregateNode{Input: root, GroupBy: groupExprs, Aggregates: slices.Clone(items), Having: having}, nil
 }
 
 // exprEqual reports whether two resolved expressions are structurally equal.
@@ -448,13 +439,19 @@ func exprEqual(a, b ResolvedExpr) bool {
 
 // buildSortPlan resolves an ORDER BY clause. When isAggregate is true, any
 // expression resolved via the scope fallback (i.e. not an ordinal or alias)
-// is validated against the GROUP BY keys through validateGroupedExpr.
-func (pc *planContext) buildSortPlan(root RelNode, scope *Scope, items []ProjectItem, ob *ast.OrderByClause, isAggregate bool, groupKeys []ResolvedColumn) (RelNode, error) {
+// is validated against the GROUP BY keys through validateGroupedExpr. When
+// distinct is true, every sort key must be one of the SELECT items, as in
+// PostgreSQL: sorting by anything else would make DISTINCT pick arbitrary
+// rows.
+func (pc *planContext) buildSortPlan(root RelNode, scope *Scope, items []ProjectItem, ob *ast.OrderByClause, isAggregate, distinct bool, groupKeys []ResolvedColumn) (RelNode, error) {
 	sortItems := make([]SortItem, 0, len(ob.Items))
 	var firstErr error
+	notInDistinct := func(span diagnostic.Span) error {
+		return pc.errorf(span, CodeOrderByNotInDistinct, "for SELECT DISTINCT, ORDER BY expressions must appear in select list")
+	}
 
 	if isAggregate {
-		aggNode := findAggregateNode(root)
+		aggNode, _ := root.(*AggregateNode)
 		for _, item := range ob.Items {
 			dir := item.Direction
 
@@ -525,6 +522,12 @@ func (pc *planContext) buildSortPlan(root RelNode, scope *Scope, items []Project
 			if matchedExpr {
 				continue
 			}
+			if distinct {
+				if firstErr == nil {
+					firstErr = notInDistinct(item.Expr.Span())
+				}
+				continue
+			}
 
 			if aggNode != nil {
 				idx := len(aggNode.Aggregates)
@@ -539,10 +542,16 @@ func (pc *planContext) buildSortPlan(root RelNode, scope *Scope, items []Project
 		}
 	} else {
 		for _, item := range ob.Items {
-			expr, _, err := pc.resolveOrderByExpr(scope, items, item.Expr)
+			expr, fromScope, err := pc.resolveOrderByExpr(scope, items, item.Expr)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
+				}
+				continue
+			}
+			if distinct && fromScope && !slices.ContainsFunc(items, func(p ProjectItem) bool { return exprEqual(p.Expr, expr) }) {
+				if firstErr == nil {
+					firstErr = notInDistinct(item.Expr.Span())
 				}
 				continue
 			}

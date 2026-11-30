@@ -9,6 +9,8 @@
 package parser
 
 import (
+	"strings"
+
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/utils"
@@ -634,11 +636,21 @@ func (p *Parser) parseColumnConstraint() (ast.Clause, error) {
 	}
 }
 
+// dataTypeAliases maps PostgreSQL's short type names to data types.
+var dataTypeAliases = map[string]ast.DataTypeKind{
+	"BOOL":   ast.TypeBoolean,
+	"INT4":   ast.TypeInt,
+	"INT8":   ast.TypeBigInt,
+	"FLOAT4": ast.TypeFloat,
+	"FLOAT8": ast.TypeDouble,
+}
+
 // parseDataType parses a SQL data type.
 //
 //	DataType = 'INT' | 'BIGINT' | 'BOOLEAN' | 'TEXT' | 'TIMESTAMP' | 'FLOAT' | 'DOUBLE'
 //				| 'DECIMAL' [ '(' Integer [ ',' Integer ] ')' ]
 //				| 'VARCHAR' '(' Integer ')'
+//				| 'BOOL' | 'INT4' | 'INT8' | 'FLOAT4' | 'FLOAT8'
 func (p *Parser) parseDataType() (*ast.DataType, error) {
 	start := p.currentStart()
 
@@ -715,6 +727,15 @@ func (p *Parser) parseDataType() (*ast.DataType, error) {
 			Kind:       ast.TypeVarchar,
 			VarcharLen: &n,
 		}, nil
+
+	case utils.TOKEN_IDENT:
+		// PostgreSQL's short type names. They are matched here rather than
+		// registered as keywords, so they stay usable as identifiers.
+		if kind, ok := dataTypeAliases[strings.ToUpper(p.current.Literal)]; ok {
+			p.advance()
+			return &ast.DataType{ClauseBase: p.clauseBase(start), Kind: kind}, nil
+		}
+		fallthrough
 
 	default:
 		return nil, p.errorf(

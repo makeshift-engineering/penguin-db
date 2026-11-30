@@ -2,6 +2,7 @@ package executor
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
@@ -27,6 +28,10 @@ const (
 	CodeNumericOverflow              diagnostic.Code = 4014
 	CodePKColumnNotFound             diagnostic.Code = 4015
 	CodeSchemaViolation              diagnostic.Code = 4016
+
+	// CodeUnknown is returned by ErrorCode for errors that are not SQL
+	// errors, such as storage outages and context cancellation.
+	CodeUnknown diagnostic.Code = 4999
 )
 
 // Sentinel errors returned by the executor.
@@ -155,7 +160,7 @@ func (e *ExecutionDiagnosticError) ErrorSpan() diagnostic.Span {
 }
 
 // ErrorCode maps an executor or catalog sentinel error to its diagnostic.Code,
-// returning diagnostic.Code(4999) for unrecognised/infrastructure errors.
+// returning CodeUnknown for unrecognised and infrastructure errors.
 func ErrorCode(err error) diagnostic.Code {
 	switch {
 	case errors.Is(err, ErrNullPrimaryKey):
@@ -207,79 +212,108 @@ func ErrorCode(err error) diagnostic.Code {
 	case errors.Is(err, catalog.ErrUnsupportedAlter):
 		return planner.CodeUnsupportedAlter
 	default:
-		return diagnostic.Code(4999)
+		return CodeUnknown
 	}
 }
 
-// CleanErrorMessage strips internal package and operation prefixes from wrapped
-// execution errors to produce a cleaner user-facing message.
+// opError records what the executor was doing when err happened. Its
+// Error text is "executor: <op>: <err>", which keeps logs informative, but
+// CleanErrorMessage leaves the operation out of the message users see and
+// keeps only subject (such as column "price") when one is set.
+type opError struct {
+	op      string
+	subject string
+	err     error
+}
+
+func (e *opError) Error() string {
+	if e.op == "" {
+		return "executor: " + e.err.Error()
+	}
+	return "executor: " + e.op + ": " + e.err.Error()
+}
+
+func (e *opError) Unwrap() error { return e.err }
+
+// wrapOp wraps err with the operation described by format and args.
+func wrapOp(err error, format string, args ...any) error {
+	if err == nil {
+		return nil
+	}
+	return &opError{op: fmt.Sprintf(format, args...), err: err}
+}
+
+// wrapColumn is wrapOp for an operation on one column. The column name stays
+// in the user facing message.
+func wrapColumn(err error, format, column string) error {
+	if err == nil {
+		return nil
+	}
+	return &opError{
+		op:      fmt.Sprintf(format, column),
+		subject: fmt.Sprintf("column %q", column),
+		err:     err,
+	}
+}
+
+// packagePrefixes are the prefixes that sentinel and wrapped error messages
+// of the SQL layers start with. They are noise to an end user.
+var packagePrefixes = []string{"executor: ", "catalog: ", "kv: ", "planner: "}
+
+// CleanErrorMessage returns the user facing text of an execution error:
+// the message without the executor's operation context and without package
+// prefixes.
 func CleanErrorMessage(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
-	for {
-		trimmed := msg
-		if strings.HasPrefix(trimmed, "executor: evaluating projection item ") {
-			rem := trimmed[len("executor: evaluating projection item "):]
-			if idx := strings.Index(rem, ": "); idx != -1 {
-				trimmed = rem[idx+2:]
-			}
+	return userMessage(err)
+}
+
+func userMessage(err error) string {
+	switch e := err.(type) {
+	case *opError:
+		inner := userMessage(e.err)
+		if e.subject != "" {
+			return e.subject + ": " + inner
 		}
-		for _, prefix := range []string{
-			"executor: evaluating INSERT value: ",
-			"executor: evaluating SET value: ",
-			"executor: evaluating WHERE: ",
-			"executor: evaluating WHERE for UPDATE: ",
-			"executor: evaluating WHERE for DELETE: ",
-			"executor: writing INSERT ... SELECT: ",
-			"executor: executing INSERT ... SELECT source: ",
-			"executor: writing INSERT: ",
-			"executor: writing DELETE: ",
-			"executor: writing UPDATE: ",
-			"executor: writing CREATE DATABASE: ",
-			"executor: writing DROP DATABASE: ",
-			"executor: writing CREATE TABLE: ",
-			"executor: writing DROP TABLE: ",
-			"executor: writing ALTER TABLE: ",
-			"executor: writing RENAME TABLE: ",
-			"executor: building CREATE DATABASE ops: ",
-			"executor: building DROP DATABASE ops: ",
-			"executor: building CREATE TABLE ops: ",
-			"executor: building DROP TABLE ops: ",
-			"executor: building ALTER TABLE ops: ",
-			"executor: building RENAME TABLE ops: ",
-			"executor: checking PK existence: ",
-			"executor: getting PK types: ",
-			"executor: scanning for UPDATE: ",
-			"executor: scanning for DELETE: ",
-			"executor: encoding row: ",
-			"executor: decoding row: ",
-			"executor: ",
-			"catalog: ",
-			"kv: ",
-			"planner: ",
-		} {
-			trimmed = strings.TrimPrefix(trimmed, prefix)
+		return inner
+	case *SpannedError:
+		return userMessage(e.Err)
+	case *ExecutionDiagnosticError:
+		if e.Diagnostic != nil {
+			return e.Diagnostic.Msg
 		}
-		// Keep the column name readable, e.g. column "price": type mismatch
-		// instead of a bare leading "price". The generic "executor: " strip above
-		// may already have removed the package prefix.
-		for _, prefix := range []string{
-			"converting value for column ",
-			"converting updated value for column ",
-		} {
-			if strings.HasPrefix(trimmed, prefix) {
-				trimmed = "column " + trimmed[len(prefix):]
-			}
-		}
-		if trimmed == msg {
-			break
-		}
-		msg = trimmed
+		return userMessage(e.Err)
 	}
-	msg = strings.ReplaceAll(msg, ": executor: ", ": ")
-	msg = strings.TrimPrefix(msg, "executor: ")
+
+	// Some other wrapper, such as fmt.Errorf with %w, may hold an operation
+	// further down. Its own text ends with that operation's text, so clean
+	// the part in front and the operation separately.
+	var op *opError
+	if errors.As(err, &op) {
+		full, inner := err.Error(), op.Error()
+		if head, ok := strings.CutSuffix(full, inner); ok {
+			return stripPackagePrefixes(head) + userMessage(op)
+		}
+	}
+	return stripPackagePrefixes(err.Error())
+}
+
+// stripPackagePrefixes removes leading package prefixes, and the ones that
+// follow a ": " separator inside the message.
+func stripPackagePrefixes(msg string) string {
+	for changed := true; changed; {
+		changed = false
+		for _, prefix := range packagePrefixes {
+			if trimmed, ok := strings.CutPrefix(msg, prefix); ok {
+				msg, changed = trimmed, true
+			}
+		}
+	}
+	for _, prefix := range packagePrefixes {
+		msg = strings.ReplaceAll(msg, ": "+prefix, ": ")
+	}
 	return msg
 }
 
@@ -313,7 +347,7 @@ func enrichExecutorError(err error, plan planner.Plan) error {
 	}
 
 	code := ErrorCode(err)
-	if code == diagnostic.Code(4999) {
+	if code == CodeUnknown {
 		// Infrastructure error (context, kv, gRPC): leave it unwrapped so the
 		// wire layer can sanitise it and assign the correct SQLSTATE.
 		return err

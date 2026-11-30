@@ -522,33 +522,119 @@ func TestPlanSelect_OrderByAlias_InAggregate_Succeeds(t *testing.T) {
 	}
 }
 
-func TestPlanSelect_Distinct_TrimsHiddenAggregateOrderBy(t *testing.T) {
-	// SELECT DISTINCT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+func TestPlanSelect_DistinctOrderBy(t *testing.T) {
+	countStar := func() ast.Expression { return &ast.FunctionCall{Name: "COUNT", Star: true} }
+	orderBy := func(e ast.Expression) *ast.OrderByClause {
+		return &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: e, Direction: ast.OrderDesc}}}
+	}
+	groupByUser := func() *ast.GroupByClause {
+		return &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}}
+	}
+	tests := []struct {
+		name    string
+		stmt    *ast.SelectStmt
+		wantErr bool
+	}{
+		{
+			// SELECT DISTINCT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+			name: "hidden aggregate key is rejected",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				GroupBy: groupByUser(),
+				OrderBy: orderBy(countStar()),
+			},
+			wantErr: true,
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY o.id DESC
+			name: "hidden column key is rejected",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(qualifiedIdent("o", "id")),
+			},
+			wantErr: true,
+		},
+		{
+			// SELECT DISTINCT o.user_id, COUNT(*) FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+			name: "aggregate key in the select list is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), ""), exprCol(countStar(), "")},
+				GroupBy: groupByUser(),
+				OrderBy: orderBy(countStar()),
+			},
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY o.user_id DESC
+			name: "column key in the select list is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(qualifiedIdent("o", "user_id")),
+			},
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY 1 DESC
+			name: "ordinal is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(intLit("1")),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
+			tc.stmt.Distinct = true
+			tc.stmt.From = []*ast.TableRef{tableRef(primary(ident("orders"), "o"))}
+			plan, err := pc.planSelect(tc.stmt)
+			if tc.wantErr {
+				if err == nil || len(pc.diag) == 0 || pc.diag[len(pc.diag)-1].Code != CodeOrderByNotInDistinct {
+					t.Fatalf("expected CodeOrderByNotInDistinct, got err=%v diag=%+v", err, pc.diag)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("planSelect: %v", err)
+			}
+			if _, ok := plan.Root.(*DistinctNode); !ok {
+				t.Fatalf("expected *DistinctNode at root, got %T", plan.Root)
+			}
+			if len(plan.Columns) != len(tc.stmt.Columns) {
+				t.Errorf("expected %d output columns, got %d", len(tc.stmt.Columns), len(plan.Columns))
+			}
+		})
+	}
+}
+
+func TestPlanSelect_TrimsHiddenAggregateOrderBy(t *testing.T) {
+	// SELECT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
 	pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
 	stmt := &ast.SelectStmt{
-		Distinct: true,
-		Columns:  []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
-		From:     []*ast.TableRef{tableRef(primary(ident("orders"), "o"))},
-		GroupBy:  &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}},
-		OrderBy:  &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: &ast.FunctionCall{Name: "COUNT", Star: true}, Direction: ast.OrderDesc}}},
+		Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("orders"), "o"))},
+		GroupBy: &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}},
+		OrderBy: &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: &ast.FunctionCall{Name: "COUNT", Star: true}, Direction: ast.OrderDesc}}},
 	}
 	plan, err := pc.planSelect(stmt)
 	if err != nil {
 		t.Fatalf("planSelect: %v", err)
 	}
-	dist, ok := plan.Root.(*DistinctNode)
+	proj, ok := plan.Root.(*ProjectNode)
 	if !ok {
-		t.Fatalf("expected *DistinctNode at root, got %T", plan.Root)
+		t.Fatalf("expected *ProjectNode trimming the hidden ORDER BY key at root, got %T", plan.Root)
 	}
-	proj, ok := dist.Input.(*ProjectNode)
+	if len(proj.Items) != 1 || len(plan.Columns) != 1 {
+		t.Errorf("expected 1 projected and 1 output column, got %d and %d", len(proj.Items), len(plan.Columns))
+	}
+	sortNode, ok := proj.Input.(*SortNode)
 	if !ok {
-		t.Fatalf("expected *ProjectNode trimming hidden ORDER BY under *DistinctNode, got %T", dist.Input)
+		t.Fatalf("expected *SortNode under the trimming projection, got %T", proj.Input)
 	}
-	if len(proj.Items) != 1 {
-		t.Errorf("expected 1 projected column, got %d", len(proj.Items))
+	agg, ok := sortNode.Input.(*AggregateNode)
+	if !ok {
+		t.Fatalf("expected *AggregateNode under the sort, got %T", sortNode.Input)
 	}
-	if len(plan.Columns) != 1 {
-		t.Errorf("expected 1 output column, got %d", len(plan.Columns))
+	if len(agg.Aggregates) != 2 {
+		t.Errorf("expected the visible item plus 1 hidden sort key, got %d aggregates", len(agg.Aggregates))
 	}
 }
 

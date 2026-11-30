@@ -123,7 +123,28 @@ To stop the server without risking data corruption, send a `SIGINT` (Ctrl+C) or 
 
 ---
 
-## 4. Integration Tests and PostgreSQL Comparison
+## 4. Running the SQL Gateway
+
+The gateway speaks the PostgreSQL wire protocol and executes SQL against a running storage node. It reads the `gateway` section of `configs/config.json` (relative to the working directory), and flags override it:
+
+```bash
+go run cmd/gateway/main.go -port 5433 -storage-addr 127.0.0.1:50051
+psql "host=127.0.0.1 port=5433 user=penguin sslmode=disable"
+```
+
+- `-host`: string - Interface to bind (defaults to `127.0.0.1`). The gateway has **no authentication**: anyone who can reach the port can read and change every database. Bind it to another interface only on a trusted network; the gateway logs a warning when you do.
+- `-port` / `-p`: int - pgwire TCP port (defaults to `5433`).
+- `-storage-addr`: string - gRPC address of the storage node (defaults to `127.0.0.1:50051`).
+
+Things that differ from PostgreSQL:
+
+- Only the simple query protocol is implemented. Drivers that default to the extended protocol need their simple protocol mode, for example `default_query_exec_mode=simple_protocol` for pgx. Extended protocol messages get SQLSTATE `0A000`, and the session stays usable.
+- Databases are selected with `USE <name>;`. The `database` connection parameter is honoured only when that database already exists.
+- There are no transactions. A query string with several statements runs them one by one and each commits on its own: when one fails, the statements before it stay applied and the ones after it are not run. PostgreSQL would roll the whole string back.
+
+---
+
+## 5. Integration Tests and PostgreSQL Comparison
 
 The SQL integration tests in `tests/` boot a real storage engine, gRPC storage server and wire server, then talk to them over TCP.
 

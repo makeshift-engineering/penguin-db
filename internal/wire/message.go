@@ -9,14 +9,18 @@ import (
 
 // Protocol constants and magic numbers for PostgreSQL Wire Protocol v3.
 const (
-	ProtocolVersion3 = 196608   // Protocol version 3.0 (0x00030000)
-	SSLRequestCode   = 80877103 // SSL negotiation request code (0x04D2162F)
+	ProtocolVersion3  = 196608   // Protocol version 3.0 (0x00030000)
+	SSLRequestCode    = 80877103 // SSL negotiation request code (0x04D2162F)
+	CancelRequestCode = 80877102 // Query cancel request code (0x04D2162E)
+	GSSENCRequestCode = 80877104 // GSSAPI encryption request code (0x04D21630)
 )
 
 // Frontend message type identifiers sent from client to server.
 const (
 	MessageQuery     byte = 'Q' // Simple Query message
 	MessageTerminate byte = 'X' // Terminate Connection message
+	MessageSync      byte = 'S' // Extended query Sync message
+	MessageFlush     byte = 'H' // Extended query Flush message
 )
 
 // Backend message type identifiers sent from server to client.
@@ -28,6 +32,8 @@ const (
 	MessageDataRow         byte = 'D' // Data Row tuple payload
 	MessageCommandComplete byte = 'C' // Command Execution Complete tag
 	MessageErrorResponse   byte = 'E' // Error response message
+	MessageEmptyQuery      byte = 'I' // Empty query response
+	MessageNegotiateProto  byte = 'v' // NegotiateProtocolVersion response
 )
 
 // Authentication sub-type codes.
@@ -130,6 +136,23 @@ func encodeReadyForQuery(status byte) []byte {
 	buf := newMessageBuffer()
 	buf.writeByte(status)
 	return buf.finish(MessageReadyForQuery)
+}
+
+func encodeEmptyQueryResponse() []byte {
+	return newMessageBuffer().finish(MessageEmptyQuery)
+}
+
+// encodeNegotiateProtocolVersion tells the client the newest protocol version
+// the server supports (major and minor, encoded like the startup version) and
+// which _pq_ startup options it ignored.
+func encodeNegotiateProtocolVersion(version int32, unrecognized []string) []byte {
+	buf := newMessageBuffer()
+	buf.writeInt32(version)
+	buf.writeInt32(int32(len(unrecognized)))
+	for _, opt := range unrecognized {
+		buf.writeCString(opt)
+	}
+	return buf.finish(MessageNegotiateProto)
 }
 
 func encodeCommandComplete(tag string) []byte {

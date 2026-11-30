@@ -2,7 +2,6 @@ package kv
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"google.golang.org/grpc/codes"
@@ -105,9 +104,10 @@ func (r *RemoteKV) WriteBatch(ctx context.Context, ops []Op) error {
 }
 
 // mapGRPCError translates gRPC status codes to kv errors, stripping the
-// "rpc error: code = ... desc = ..." framing. Except for codes.Internal, the
-// status message is kept for diagnostics and may contain internal details
-// (e.g. dial addresses); user-facing layers must sanitise it before display.
+// "rpc error: code = ... desc = ..." framing. Each result wraps one of the
+// kv error classes (ErrUnavailable and the rest) for errors.Is. Except for
+// codes.Internal, the status message is kept for diagnostics; user facing
+// layers must not display it.
 func mapGRPCError(err error) error {
 	if err == nil {
 		return nil
@@ -124,18 +124,18 @@ func mapGRPCError(err error) error {
 	case codes.Unavailable, codes.Aborted:
 		// The storage server reports Aborted while shutting down; both are
 		// retryable outages rather than server bugs.
-		return fmt.Errorf("kv: storage server unavailable: %s", st.Message())
+		return fmt.Errorf("%w: %s", ErrUnavailable, st.Message())
 	case codes.DeadlineExceeded:
 		return context.DeadlineExceeded
 	case codes.Canceled:
 		return context.Canceled
 	case codes.InvalidArgument:
-		return fmt.Errorf("kv: invalid argument: %s", st.Message())
+		return fmt.Errorf("%w: %s", ErrInvalidArgument, st.Message())
 	case codes.FailedPrecondition:
-		return fmt.Errorf("kv: precondition failed: %s", st.Message())
+		return fmt.Errorf("%w: %s", ErrPrecondition, st.Message())
 	case codes.Internal:
-		return errors.New("kv: internal storage error")
+		return ErrInternal
 	default:
-		return fmt.Errorf("kv: storage error: %s", st.Message())
+		return fmt.Errorf("%w: %s", ErrStorage, st.Message())
 	}
 }

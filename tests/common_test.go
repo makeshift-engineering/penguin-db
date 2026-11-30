@@ -45,6 +45,8 @@ type QueryResult struct {
 	// Nulls marks the cells of Rows that are SQL NULL, which tells them apart
 	// from the text "NULL". A missing entry means the cell is not NULL.
 	Nulls [][]bool
+	// Columns holds the name of each result column, when known.
+	Columns []string
 	// ColumnOIDs holds the type OID of each result column, when known.
 	ColumnOIDs []uint32
 	Err        error
@@ -92,7 +94,10 @@ func setupIntegrationServer(t *testing.T) (net.Conn, string, func()) {
 	ctx := context.Background()
 	cat, err := catalog.NewCatalog(ctx, store)
 	if err != nil {
-		cat = catalog.NewEmptyCatalog()
+		_ = conn.Close()
+		grpcServer.Stop()
+		_ = engine.Close()
+		t.Fatalf("failed to load catalog from storage: %v", err)
 	}
 	exec := executor.New(store, cat)
 
@@ -140,18 +145,25 @@ func setupIntegrationServer(t *testing.T) (net.Conn, string, func()) {
 // performHandshake performs SSL negotiation decline and initial protocol v3 startup handshake.
 func performHandshake(t *testing.T, conn net.Conn) {
 	t.Helper()
+	if err := handshake(conn); err != nil {
+		t.Fatal(err)
+	}
+}
 
+// handshake is performHandshake returning the error, for use outside the
+// test goroutine, where t.Fatal is not allowed.
+func handshake(conn net.Conn) error {
 	sslReq := []byte{0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F}
 	if _, err := conn.Write(sslReq); err != nil {
-		t.Fatalf("failed to transmit SSLRequest header: %v", err)
+		return fmt.Errorf("failed to transmit SSLRequest header: %w", err)
 	}
 
 	var sslResp [1]byte
 	if _, err := io.ReadFull(conn, sslResp[:]); err != nil {
-		t.Fatalf("failed to read SSL negotiation response: %v", err)
+		return fmt.Errorf("failed to read SSL negotiation response: %w", err)
 	}
 	if sslResp[0] != 'N' {
-		t.Fatalf("expected SSL response 'N', received %c", sslResp[0])
+		return fmt.Errorf("expected SSL response 'N', received %c", sslResp[0])
 	}
 
 	var payload bytes.Buffer
@@ -162,28 +174,32 @@ func performHandshake(t *testing.T, conn net.Conn) {
 
 	var lenBuf [4]byte
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(payload.Len()+4))
-	conn.Write(lenBuf[:])
-	conn.Write(payload.Bytes())
+	if _, err := conn.Write(append(lenBuf[:], payload.Bytes()...)); err != nil {
+		return fmt.Errorf("failed to transmit startup message: %w", err)
+	}
 
 	for {
 		var typeByte [1]byte
 		if _, err := io.ReadFull(conn, typeByte[:]); err != nil {
-			t.Fatalf("failed to read startup response message type: %v", err)
+			return fmt.Errorf("failed to read startup response message type: %w", err)
 		}
 		pLen, err := readInt32Helper(conn)
 		if err != nil {
-			t.Fatalf("failed to read startup packet length: %v", err)
+			return fmt.Errorf("failed to read startup packet length: %w", err)
 		}
 		pData := make([]byte, pLen-4)
 		if _, err := io.ReadFull(conn, pData); err != nil {
-			t.Fatalf("failed to read startup packet payload: %v", err)
+			return fmt.Errorf("failed to read startup packet payload: %w", err)
 		}
 
-		if typeByte[0] == wire.MessageReadyForQuery {
+		switch typeByte[0] {
+		case wire.MessageErrorResponse:
+			return fmt.Errorf("startup rejected: %s", errorField(pData, 'M'))
+		case wire.MessageReadyForQuery:
 			if pData[0] != 'I' {
-				t.Fatalf("expected ReadyForQuery status 'I', received %c", pData[0])
+				return fmt.Errorf("expected ReadyForQuery status 'I', received %c", pData[0])
 			}
-			break
+			return nil
 		}
 	}
 }
@@ -248,7 +264,7 @@ func sendQuery(conn net.Conn, sql string) ([]QueryResult, error) {
 			currentResult.Nulls = append(currentResult.Nulls, nulls)
 
 		case wire.MessageRowDescription:
-			currentResult.ColumnOIDs = rowDescriptionOIDs(pData)
+			currentResult.Columns, currentResult.ColumnOIDs = rowDescription(pData)
 
 		case wire.MessageErrorResponse:
 			currentResult.Err = fmt.Errorf("server error payload: %s", string(pData))
@@ -280,26 +296,26 @@ func errorField(payload []byte, field byte) string {
 	return ""
 }
 
-// rowDescriptionOIDs returns the column type OIDs of a RowDescription
+// rowDescription returns the column names and type OIDs of a RowDescription
 // payload. Each field is a NUL terminated name followed by 18 bytes: table
 // OID, attribute number, type OID, type size, type modifier and format code.
-func rowDescriptionOIDs(payload []byte) []uint32 {
+func rowDescription(payload []byte) (names []string, oids []uint32) {
 	if len(payload) < 2 {
-		return nil
+		return nil, nil
 	}
 	n := int(binary.BigEndian.Uint16(payload))
 	payload = payload[2:]
-	oids := make([]uint32, 0, n)
 	for range n {
 		end := bytes.IndexByte(payload, 0)
 		if end < 0 || len(payload) < end+1+18 {
 			break
 		}
+		names = append(names, string(payload[:end]))
 		field := payload[end+1:]
 		oids = append(oids, binary.BigEndian.Uint32(field[6:10]))
 		payload = field[18:]
 	}
-	return oids
+	return names, oids
 }
 
 func readInt32Helper(r io.Reader) (int32, error) {
@@ -696,6 +712,7 @@ func fromPGResults(results []*pgconn.Result, err error) ([]QueryResult, error) {
 	for _, r := range results {
 		qr := QueryResult{CommandTag: r.CommandTag.String(), Err: r.Err}
 		for _, fd := range r.FieldDescriptions {
+			qr.Columns = append(qr.Columns, fd.Name)
 			qr.ColumnOIDs = append(qr.ColumnOIDs, fd.DataTypeOID)
 		}
 		for _, row := range r.Rows {
@@ -780,10 +797,52 @@ func diffResult(query string, got, want QueryResult, tol float64) string {
 	if diff := diffRows(comparableRows(got, numeric), comparableRows(want, numeric), ordered, tol); diff != "" {
 		return diff
 	}
+	if diff := diffColumns(got, want); diff != "" {
+		return diff
+	}
 	if got.CommandTag != want.CommandTag {
 		return fmt.Sprintf("command tag: penguin %q, PostgreSQL %q", got.CommandTag, want.CommandTag)
 	}
 	return ""
+}
+
+// diffColumns compares the column names and type families of two results.
+// Only the family is compared (numeric, string, boolean, timestamp), since
+// penguin may pick a different width or precision, such as float8 for an
+// average that PostgreSQL returns as numeric. A side that reported no
+// columns is not compared.
+func diffColumns(got, want QueryResult) string {
+	if len(got.Columns) > 0 && len(want.Columns) > 0 && !slices.Equal(got.Columns, want.Columns) {
+		return fmt.Sprintf("column names: penguin %q, PostgreSQL %q", got.Columns, want.Columns)
+	}
+	if len(got.ColumnOIDs) == 0 || len(got.ColumnOIDs) != len(want.ColumnOIDs) {
+		return ""
+	}
+	for i, w := range want.ColumnOIDs {
+		g := got.ColumnOIDs[i]
+		if typeFamily(g) != typeFamily(w) {
+			return fmt.Sprintf("column %d type: penguin %s (OID %d), PostgreSQL %s (OID %d)",
+				i+1, typeFamily(g), g, typeFamily(w), w)
+		}
+	}
+	return ""
+}
+
+// typeFamily groups type OIDs whose values compare alike.
+func typeFamily(oid uint32) string {
+	switch oid {
+	case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID,
+		pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID:
+		return "numeric"
+	case pgtype.TextOID, pgtype.VarcharOID, pgtype.BPCharOID:
+		return "string"
+	case pgtype.BoolOID:
+		return "boolean"
+	case pgtype.TimestampOID:
+		return "timestamp"
+	default:
+		return fmt.Sprintf("other(%d)", oid)
+	}
 }
 
 // numericColumns marks the columns PostgreSQL reports as numeric. The
@@ -1010,6 +1069,11 @@ func TestDiffStatement(t *testing.T) {
 		r[0].ColumnOIDs = oids
 		return r
 	}
+	// named sets the column names of a single result.
+	named := func(r []QueryResult, names ...string) []QueryResult {
+		r[0].Columns = names
+		return r
+	}
 	// nulls marks cells of a single result as SQL NULL.
 	nulls := func(r []QueryResult, marks ...[]bool) []QueryResult {
 		r[0].Nulls = marks
@@ -1164,6 +1228,26 @@ func TestDiffStatement(t *testing.T) {
 			got:      ok("SELECT 1", []string{"0"}),
 			want:     fail("22012"),
 			wantDiff: "PostgreSQL failed with SQLSTATE 22012 but penguin succeeded",
+		},
+		{
+			name:     "column names",
+			query:    "SELECT count(*) FROM t;",
+			got:      named(ok("SELECT 1", []string{"1"}), "COUNT"),
+			want:     named(ok("SELECT 1", []string{"1"}), "count"),
+			wantDiff: `column names: penguin ["COUNT"], PostgreSQL ["count"]`,
+		},
+		{
+			name:  "column type width may differ within a family",
+			query: "SELECT avg(a) FROM t;",
+			got:   typed(ok("SELECT 1", []string{"1.5"}), float8),
+			want:  typed(ok("SELECT 1", []string{"1.5"}), numeric),
+		},
+		{
+			name:     "column type family must match",
+			query:    "SELECT a FROM t;",
+			got:      typed(ok("SELECT 1", []string{"1"}), text),
+			want:     typed(ok("SELECT 1", []string{"1"}), int4),
+			wantDiff: "column 1 type: penguin string (OID 25), PostgreSQL numeric (OID 23)",
 		},
 		{
 			name:     "result count",

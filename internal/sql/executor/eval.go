@@ -271,12 +271,11 @@ func evalAggregateCond(cond planner.ResolvedCond, groupRows []row) (bool, error)
 	})
 }
 
+// evalCondWith is evalCondValueWith with UNKNOWN turned into false. The
+// error already carries a span from evalCondValueWith.
 func evalCondWith(cond planner.ResolvedCond, evalFn exprEvalFunc) (bool, error) {
 	result, err := evalCondValueWith(cond, evalFn)
 	if err != nil {
-		if cond != nil {
-			return false, withSpan(err, cond.Span())
-		}
 		return false, err
 	}
 	return result.value && !result.unknown, nil

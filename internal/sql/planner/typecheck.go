@@ -1,7 +1,10 @@
 package planner
 
 import (
+	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
@@ -111,18 +114,59 @@ func exprsCompatible(a, b ResolvedExpr) bool {
 	return typesCompatible(a.ResolvedType(), b.ResolvedType())
 }
 
-// ParseTimestamp parses a SQL timestamp literal string using supported
-// formats (RFC3339Nano, "2006-01-02 15:04:05[.999999999]", and "2006-01-02").
+// Timestamps are stored as nanoseconds since the Unix epoch in an int64, so
+// only this range is representable (roughly the years 1678 to 2262).
+var (
+	MinTimestamp = time.Unix(0, math.MinInt64).UTC()
+	MaxTimestamp = time.Unix(0, math.MaxInt64).UTC()
+)
+
+// ErrInvalidTimestamp and ErrTimestampOutOfRange are the errors ParseTimestamp
+// wraps.
+var (
+	ErrInvalidTimestamp    = errors.New("invalid timestamp")
+	ErrTimestampOutOfRange = errors.New("timestamp out of range")
+)
+
+// timestampLayouts are the accepted layouts without a zone, with a space or
+// a T between date and time. Fractional seconds are optional in each.
+var timestampLayouts = []string{
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04",
+	"2006-01-02T15:04",
+	"2006-01-02",
+}
+
+// ParseTimestamp parses a TIMESTAMP (without time zone) literal. It accepts
+// the layouts in timestampLayouts and RFC 3339. As in PostgreSQL, a zone or
+// offset in the text is ignored and the wall clock time is kept, and the
+// value is rounded to microseconds. Values outside MinTimestamp and
+// MaxTimestamp are rejected rather than wrapped around.
 func ParseTimestamp(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-			return t, nil
+	s = strings.TrimSpace(s)
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err == nil {
+		t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	} else {
+		for _, layout := range timestampLayouts {
+			if t, err = time.ParseInLocation(layout, s, time.UTC); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: %q", ErrInvalidTimestamp, s)
 		}
 	}
-	return time.Time{}, fmt.Errorf("invalid timestamp %q", s)
+	if t.Before(MinTimestamp) || t.After(MaxTimestamp) {
+		return time.Time{}, fmt.Errorf("%w: %q (supported range is %s to %s)",
+			ErrTimestampOutOfRange, s, MinTimestamp.Format(time.DateOnly), MaxTimestamp.Format(time.DateOnly))
+	}
+	// Rounding can step just past the representable range at its edges.
+	if r := t.Round(time.Microsecond); !r.After(MaxTimestamp) && !r.Before(MinTimestamp) {
+		t = r
+	}
+	return t, nil
 }
 
 // coerceExprForTargetType converts a string literal into a
@@ -137,8 +181,12 @@ func (pc *planContext) coerceExprForTargetType(expr ResolvedExpr, targetType ast
 		return expr, nil
 	}
 	t, err := ParseTimestamp(lit.Value)
+	if errors.Is(err, ErrTimestampOutOfRange) {
+		return nil, pc.errorf(span, CodeTimestampOutOfRange, "TIMESTAMP value %q is out of range (supported range is %s to %s)",
+			lit.Value, MinTimestamp.Format(time.DateOnly), MaxTimestamp.Format(time.DateOnly))
+	}
 	if err != nil {
-		return nil, pc.errorf(span, CodeTypeMismatch, "invalid TIMESTAMP value %q", lit.Value)
+		return nil, pc.errorf(span, CodeInvalidTimestamp, "invalid TIMESTAMP value %q", lit.Value)
 	}
 	return &ResolvedTimestampLiteral{
 		ResolvedExprBase: newExprBaseWithSpan(ast.TypeTimestamp, lit.Span()),

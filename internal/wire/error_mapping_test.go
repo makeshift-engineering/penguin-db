@@ -5,6 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goast "go/ast"
+	goparser "go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,7 +50,7 @@ func TestDiagCodeToSQLSTATE(t *testing.T) {
 		{executor.CodeInvalidLikePattern, "42804"},
 		{executor.CodePKColumnNotFound, "42703"},
 		{executor.CodeSchemaViolation, "42P16"},
-		{diagnostic.Code(99999), "42000"},
+		{diagnostic.Code(99999), "XX000"},
 	}
 
 	for _, tt := range tests {
@@ -153,6 +159,59 @@ func TestDiagListToWireError_Multiple(t *testing.T) {
 	}
 }
 
+// TestDiagCodeToSQLSTATE_AllCodesMapped reads every diagnostic.Code constant
+// declared by the SQL packages and checks that each one has an explicit
+// SQLSTATE, so a new code cannot silently fall back to internal_error.
+func TestDiagCodeToSQLSTATE_AllCodesMapped(t *testing.T) {
+	seen := 0
+	for _, dir := range []string{"../sql/lexer", "../sql/parser", "../sql/planner", "../sql/executor"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("reading %s: %v", dir, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			file, err := goparser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, 0)
+			if err != nil {
+				t.Fatalf("parsing %s: %v", name, err)
+			}
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*goast.GenDecl)
+				if !ok || gen.Tok != token.CONST {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					vs := spec.(*goast.ValueSpec)
+					sel, ok := vs.Type.(*goast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Code" {
+						continue
+					}
+					for i, ident := range vs.Names {
+						lit, ok := vs.Values[i].(*goast.BasicLit)
+						if !ok || ident.Name == "CodeUnknown" {
+							continue
+						}
+						n, err := strconv.Atoi(lit.Value)
+						if err != nil {
+							t.Fatalf("%s: %s has non integer value %s", dir, ident.Name, lit.Value)
+						}
+						seen++
+						if _, ok := lookupSQLSTATE(diagnostic.Code(n)); !ok {
+							t.Errorf("%s.%s (%d) has no SQLSTATE mapping in diagCodeToSQLSTATE", file.Name.Name, ident.Name, n)
+						}
+					}
+				}
+			}
+		}
+	}
+	if seen < 50 {
+		t.Fatalf("found only %d diagnostic codes; the source scan is probably broken", seen)
+	}
+}
+
 func TestExecErrToWireError(t *testing.T) {
 	t.Run("duplicate key", func(t *testing.T) {
 		err := fmt.Errorf("executor: writing INSERT: %w: key already exists in \"mydb\".\"users\"", executor.ErrDuplicateKey)
@@ -207,22 +266,19 @@ func TestExecErrToWireError(t *testing.T) {
 		}
 	})
 
-	t.Run("grpc error sanitization", func(t *testing.T) {
-		err := errors.New("executor: writing INSERT: rpc error: code = Internal desc = panic: nil pointer dereference")
+	t.Run("storage error sanitization", func(t *testing.T) {
+		err := fmt.Errorf("executor: writing INSERT: %w: panic: nil pointer dereference", kv.ErrStorage)
 		we := execErrToWireError(err)
 		if we.Code != "XX000" {
 			t.Errorf("expected Code XX000, got %q", we.Code)
-		}
-		if strings.Contains(we.Message, "rpc error") || strings.Contains(we.Message, "nil pointer") {
-			t.Errorf("gRPC trace leaked: %q", we.Message)
 		}
 		if we.Message != "storage service error" {
 			t.Errorf("expected 'storage service error', got %q", we.Message)
 		}
 	})
 
-	t.Run("storage server unavailable safe fragment", func(t *testing.T) {
-		err := errors.New("executor: scanning for UPDATE: kv: storage server unavailable: connection refused to 10.0.0.1:50051")
+	t.Run("storage server unavailable hides details", func(t *testing.T) {
+		err := fmt.Errorf("executor: scanning for UPDATE: %w: connection refused to 10.0.0.1:50051", kv.ErrUnavailable)
 		we := execErrToWireError(err)
 		if we.Code != "08006" {
 			t.Errorf("expected Code 08006, got %q", we.Code)
@@ -230,30 +286,33 @@ func TestExecErrToWireError(t *testing.T) {
 		if we.Message != "storage server unavailable" {
 			t.Errorf("expected safe message 'storage server unavailable', got %q", we.Message)
 		}
-		if strings.Contains(we.Message, "10.0.0.1") || strings.Contains(we.Message, "connection refused") {
-			t.Errorf("internal details leaked in message: %q", we.Message)
-		}
-	})
-
-	t.Run("grpc unavailable maps to connection_failure", func(t *testing.T) {
-		err := errors.New("executor: writing INSERT: rpc error: code = Unavailable desc = connection refused")
-		we := execErrToWireError(err)
-		if we.Code != "08006" {
-			t.Errorf("expected Code 08006, got %q", we.Code)
-		}
-		if we.Message != "storage server unavailable" {
-			t.Errorf("expected 'storage server unavailable', got %q", we.Message)
-		}
 	})
 
 	t.Run("invalid argument maps to invalid_parameter_value", func(t *testing.T) {
-		err := errors.New("executor: writing INSERT: kv: invalid argument: key too large")
+		err := fmt.Errorf("executor: writing INSERT: %w: key too large", kv.ErrInvalidArgument)
 		we := execErrToWireError(err)
 		if we.Code != "22023" {
 			t.Errorf("expected Code 22023, got %q", we.Code)
 		}
 		if we.Message != "invalid argument" {
 			t.Errorf("expected 'invalid argument', got %q", we.Message)
+		}
+	})
+
+	t.Run("precondition maps to object_not_in_prerequisite_state", func(t *testing.T) {
+		we := execErrToWireError(fmt.Errorf("%w: engine closed", kv.ErrPrecondition))
+		if we.Code != "55000" || we.Message != "precondition failed" {
+			t.Errorf("expected 55000 'precondition failed', got %q %q", we.Code, we.Message)
+		}
+	})
+
+	t.Run("message text alone is not trusted", func(t *testing.T) {
+		// Only the kv error classes are recognised; similar text from
+		// anywhere else is an internal error and its text stays hidden.
+		err := errors.New("open /var/lib/x: invalid argument; storage server unavailable")
+		we := execErrToWireError(err)
+		if we.Code != "XX000" || we.Message != "internal server error" {
+			t.Errorf("expected XX000 'internal server error', got %q %q", we.Code, we.Message)
 		}
 	})
 }
@@ -299,7 +358,7 @@ func TestExecuteThenExecErrToWireError_InfrastructureErrors(t *testing.T) {
 		},
 		{
 			name:     "storage server unavailable",
-			kvErr:    errors.New("kv: storage server unavailable: connection error: desc = transport: Error while dialing 10.0.0.1:50051"),
+			kvErr:    fmt.Errorf("%w: connection error: desc = transport: Error while dialing 10.0.0.1:50051", kv.ErrUnavailable),
 			wantCode: "08006",
 			wantMsg:  "storage server unavailable",
 		},

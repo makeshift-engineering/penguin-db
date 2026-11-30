@@ -25,11 +25,7 @@ func (e *Executor) execQuery(ctx context.Context, plan *planner.QueryPlan) (*Res
 	// Convert internal rows to the output format.
 	resultRows := make([][]any, len(rows))
 	for i, r := range rows {
-		if len(plan.Columns) > 0 && len(r.values) > len(plan.Columns) {
-			resultRows[i] = r.values[:len(plan.Columns)]
-		} else {
-			resultRows[i] = r.values
-		}
+		resultRows[i] = r.values
 	}
 
 	columns := make([]ColumnInfo, len(plan.Columns))
@@ -80,12 +76,12 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 	rt := node.Table
 	prefix, err := encoding.EncodeScanPrefix(rt.Database, rt.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", rt.Database, rt.Table)
 	}
 
 	iter, err := e.kv.Scan(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 	defer iter.Close()
 
@@ -101,18 +97,18 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 
 		encoded, err := codec.Decode(value)
 		if err != nil {
-			return nil, fmt.Errorf("executor: decoding row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "decoding row from %q.%q", rt.Database, rt.Table)
 		}
 
 		vals, err := decodeRowToAny(encoded, activeCount, indexMap)
 		if err != nil {
-			return nil, fmt.Errorf("executor: converting row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "converting row from %q.%q", rt.Database, rt.Table)
 		}
 
 		rows = append(rows, row{values: vals})
 	}
 	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 
 	return rows, nil
@@ -151,7 +147,7 @@ func (e *Executor) execProject(ctx context.Context, node *planner.ProjectNode) (
 		for i, item := range node.Items {
 			v, err := evalExpr(item.Expr, r)
 			if err != nil {
-				return nil, withSpan(fmt.Errorf("executor: evaluating projection item %d: %w", i, err), item.Expr.Span())
+				return nil, withSpan(wrapOp(err, "evaluating projection item %d", i), item.Expr.Span())
 			}
 			vals[i] = v
 		}
@@ -667,14 +663,8 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			return cmp < 0
 		}
-		if len(rows[i].values) > 0 && len(rows[j].values) > 0 {
-			if cmpFirst, err := compareValues(rows[i].values[0], rows[j].values[0]); err == nil && cmpFirst != 0 {
-				if len(node.Items) > 0 && node.Items[0].Direction == ast.OrderDesc {
-					return cmpFirst > 0
-				}
-				return cmpFirst < 0
-			}
-		}
+		// Rows that tie on every key keep their input order (the sort is
+		// stable). SQL leaves that order unspecified.
 		return false
 	})
 	if sortErr != nil {

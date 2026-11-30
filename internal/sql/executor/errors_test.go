@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/kv"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/planner"
 )
@@ -24,7 +25,8 @@ func TestEnrichExecutorError_LeavesInfrastructureErrorsUnwrapped(t *testing.T) {
 		context.Canceled,
 		context.DeadlineExceeded,
 		fmt.Errorf("executor: scanning: %w", context.DeadlineExceeded),
-		errors.New("kv: storage server unavailable: connection error: desc = transport: Error while dialing"),
+		fmt.Errorf("%w: connection error: desc = transport: Error while dialing", kv.ErrUnavailable),
+		wrapOp(fmt.Errorf("%w: key too large", kv.ErrInvalidArgument), "writing INSERT"),
 	}
 
 	for _, orig := range infraErrs {
@@ -50,7 +52,8 @@ func TestErrorCodeForExecutorError_CatalogCodes(t *testing.T) {
 		{"ErrDuplicateColumn", catalog.ErrDuplicateColumn, planner.CodeDuplicateColumn},
 		{"ErrCannotDropPKColumn", catalog.ErrCannotDropPKColumn, planner.CodeCannotDropPKColumn},
 		{"ErrSchemaViolation", catalog.ErrSchemaViolation, CodeSchemaViolation},
-		{"unknown error", errors.New("kv: storage server unavailable"), diagnostic.Code(4999)},
+		{"unknown error", kv.ErrUnavailable, CodeUnknown},
+		{"wrapped sentinel", wrapOp(ErrDivisionByZero, "evaluating WHERE"), CodeDivisionByZero},
 	}
 
 	for _, tt := range tests {
@@ -70,13 +73,28 @@ func TestCleanErrorMessage_KeepsColumnContext(t *testing.T) {
 	}{
 		{
 			name: "insert conversion",
-			err:  fmt.Errorf("executor: evaluating INSERT value: executor: converting value for column %q: %w", "price", ErrTypeMismatch),
+			err:  wrapOp(wrapColumn(ErrTypeMismatch, "converting value for column %q", "price"), "evaluating INSERT value"),
 			want: `column "price": ` + ErrTypeMismatch.Error()[len("executor: "):],
 		},
 		{
 			name: "update conversion",
-			err:  fmt.Errorf("executor: converting updated value for column %q: %w", "qty", ErrNumericOverflow),
+			err:  wrapColumn(ErrNumericOverflow, "converting updated value for column %q", "qty"),
 			want: `column "qty": ` + ErrNumericOverflow.Error()[len("executor: "):],
+		},
+		{
+			name: "operation context is dropped",
+			err:  wrapOp(wrapOp(fmt.Errorf("%w: in \"d\".\"t\"", ErrDuplicateKey), "checking PK existence"), "writing INSERT"),
+			want: ErrDuplicateKey.Error()[len("executor: "):] + `: in "d"."t"`,
+		},
+		{
+			name: "operation below a plain wrapper",
+			err:  fmt.Errorf("projection: %w", wrapOp(ErrDivisionByZero, "evaluating projection item %d", 0)),
+			want: "projection: " + ErrDivisionByZero.Error()[len("executor: "):],
+		},
+		{
+			name: "span wrapper",
+			err:  withSpan(wrapOp(ErrDivisionByZero, "evaluating WHERE"), diagnostic.Span{Start: diagnostic.Pos{Line: 1, Col: 1}}),
+			want: ErrDivisionByZero.Error()[len("executor: "):],
 		},
 	}
 	for _, tc := range tests {

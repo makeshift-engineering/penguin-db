@@ -222,6 +222,18 @@ const (
 	// structurally invalid AST node — e.g. a SelectExpression with
 	// neither Expr nor Cond set.
 	CodeMalformedAST diagnostic.Code = 3047
+
+	// CodeOrderByNotInDistinct is emitted when SELECT DISTINCT is sorted by
+	// an expression that is not one of its SELECT items.
+	CodeOrderByNotInDistinct diagnostic.Code = 3048
+
+	// CodeInvalidTimestamp is emitted when a string literal used as a
+	// TIMESTAMP is not a valid timestamp.
+	CodeInvalidTimestamp diagnostic.Code = 3049
+
+	// CodeTimestampOutOfRange is emitted when a TIMESTAMP literal lies
+	// outside the range the storage format can represent.
+	CodeTimestampOutOfRange diagnostic.Code = 3050
 )
 
 // ErrDuplicateTableBinding is returned by Scope.addTable when a binding
