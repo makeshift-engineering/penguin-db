@@ -8,15 +8,22 @@ import (
 type SQLTestCase struct {
 	Name  string
 	Query string
-	// KnownDiff, when set, says why penguin is known to diverge from
-	// PostgreSQL on this query. Such a case is reported as skipped while it
-	// still diverges, and fails once it matches so the entry gets removed.
+	// KnownDiff, when set, says why penguin's numbers are known to drift from
+	// PostgreSQL on this query. The case is skipped only while everything else
+	// matches (both succeed with the same tags, row count and text values) and
+	// numeric columns agree within knownDiffTolerance. Any other divergence
+	// still fails, and so does an exact match, so the entry gets removed.
 	KnownDiff string
 }
 
 // knownDiffFloat32 covers penguin storing FLOAT as single precision, where
 // PostgreSQL FLOAT is double precision, so aggregates such as avg drift.
 const knownDiffFloat32 = "FLOAT is float4 in penguin but float8 in PostgreSQL"
+
+// knownDiffTolerance is the relative numeric tolerance a KnownDiff case must
+// still meet. Single precision values are off by about 1e-8 here, so this
+// leaves margin while still catching a genuinely wrong result.
+const knownDiffTolerance = 1e-6
 
 // SQLScenario defines a domain test suite with its SQL fixture file and test cases.
 type SQLScenario struct {
@@ -66,14 +73,20 @@ func TestSQLRegression(t *testing.T) {
 					if err != nil {
 						t.Fatalf("PostgreSQL reference failed: %v", err)
 					}
-					diff := diffStatement(tc.Query, got, want)
+					diff := diffStatement(tc.Query, got, want, numericTolerance)
 					switch {
-					case diff != "" && tc.KnownDiff != "":
-						t.Skipf("known divergence from PostgreSQL (%s)\n%s", tc.KnownDiff, diff)
-					case diff != "":
-						t.Errorf("penguin diverges from PostgreSQL\nquery: %s\n%s", tc.Query, diff)
-					case tc.KnownDiff != "":
+					case diff == "" && tc.KnownDiff != "":
 						t.Errorf("now matches PostgreSQL; remove KnownDiff %q", tc.KnownDiff)
+					case diff == "":
+					case tc.KnownDiff == "":
+						t.Errorf("penguin diverges from PostgreSQL\nquery: %s\n%s", tc.Query, diff)
+					default:
+						if loose := diffStatement(tc.Query, got, want, knownDiffTolerance); loose != "" {
+							t.Errorf("penguin diverges from PostgreSQL beyond the known difference (%s)\nquery: %s\n%s",
+								tc.KnownDiff, tc.Query, loose)
+						} else {
+							t.Skipf("known divergence from PostgreSQL (%s)\n%s", tc.KnownDiff, diff)
+						}
 					}
 				})
 			}
@@ -105,7 +118,7 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q05_select_id_user_id_total_amount_status_fr",
-					Query: "SELECT id, user_id, total_amount, status FROM orders WHERE status = 'COMPLETED' ORDER BY total_amount DESC;",
+					Query: "SELECT id, user_id, total_amount, status FROM orders WHERE status = 'COMPLETED' ORDER BY total_amount DESC, id ASC;",
 				},
 				{
 					Name:  "q06_select_id_user_id_order_date_from_orders",
@@ -166,7 +179,7 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q20_select_orders_id_orders_order_date_order",
-					Query: "SELECT orders.id, orders.order_date, order_items.product_id, order_items.quantity FROM orders INNER JOIN order_items ON orders.id = order_items.order_id ORDER BY orders.id ASC;",
+					Query: "SELECT orders.id, orders.order_date, order_items.product_id, order_items.quantity FROM orders INNER JOIN order_items ON orders.id = order_items.order_id ORDER BY orders.id ASC, order_items.id ASC;",
 				},
 				{
 					Name:  "q21_select_products_id_products_title_order",
@@ -258,7 +271,7 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q02_select_id_name_gpa_from_students_where_g",
-					Query: "SELECT id, name, gpa FROM students WHERE gpa >= 3.50 ORDER BY gpa DESC;",
+					Query: "SELECT id, name, gpa FROM students WHERE gpa >= 3.50 ORDER BY gpa DESC, id ASC;",
 				},
 				{
 					Name:  "q03_select_id_course_name_credits_from_cours",
@@ -299,11 +312,11 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q12_select_instructors_name_courses_course_n",
-					Query: "SELECT instructors.name, courses.course_name FROM instructors INNER JOIN courses ON instructors.id = courses.instructor_id ORDER BY instructors.id ASC;",
+					Query: "SELECT instructors.name, courses.course_name FROM instructors INNER JOIN courses ON instructors.id = courses.instructor_id ORDER BY instructors.id ASC, courses.id ASC;",
 				},
 				{
 					Name:  "q13_select_students_name_students_gpa_from_s",
-					Query: "SELECT students.name, students.gpa FROM students WHERE gpa > 3.00 AND enrollment_year >= 2022 ORDER BY gpa DESC;",
+					Query: "SELECT students.name, students.gpa FROM students WHERE gpa > 3.00 AND enrollment_year >= 2022 ORDER BY gpa DESC, students.id ASC;",
 				},
 				{
 					Name:  "q14_select_id_name_from_students_where_enrol",
@@ -311,11 +324,11 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q15_select_id_name_gpa_from_students_order_b",
-					Query: "SELECT id, name, gpa FROM students ORDER BY gpa DESC LIMIT 5;",
+					Query: "SELECT id, name, gpa FROM students ORDER BY gpa DESC, id ASC LIMIT 5;",
 				},
 				{
 					Name:  "q16_select_id_name_gpa_from_students_order_b",
-					Query: "SELECT id, name, gpa FROM students ORDER BY gpa DESC LIMIT 5 OFFSET 5;",
+					Query: "SELECT id, name, gpa FROM students ORDER BY gpa DESC, id ASC LIMIT 5 OFFSET 5;",
 				},
 			},
 		},
@@ -399,7 +412,7 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q02_select_id_name_credit_score_from_custome",
-					Query: "SELECT id, name, credit_score FROM customers WHERE credit_score >= 750 ORDER BY credit_score DESC;",
+					Query: "SELECT id, name, credit_score FROM customers WHERE credit_score >= 750 ORDER BY credit_score DESC, id ASC;",
 				},
 				{
 					Name:  "q03_select_id_customer_id_account_type_balan",
@@ -435,11 +448,11 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q11_select_customers_id_customers_name_accou",
-					Query: "SELECT customers.id, customers.name, accounts.account_type, accounts.balance FROM customers INNER JOIN accounts ON customers.id = accounts.customer_id ORDER BY customers.id ASC;",
+					Query: "SELECT customers.id, customers.name, accounts.account_type, accounts.balance FROM customers INNER JOIN accounts ON customers.id = accounts.customer_id ORDER BY customers.id ASC, accounts.id ASC;",
 				},
 				{
 					Name:  "q12_select_accounts_id_customers_name_transa",
-					Query: "SELECT accounts.id, customers.name, transactions.txn_type, transactions.amount FROM accounts INNER JOIN customers ON accounts.customer_id = customers.id INNER JOIN transactions ON accounts.id = transactions.account_id ORDER BY accounts.id ASC;",
+					Query: "SELECT accounts.id, customers.name, transactions.txn_type, transactions.amount FROM accounts INNER JOIN customers ON accounts.customer_id = customers.id INNER JOIN transactions ON accounts.id = transactions.account_id ORDER BY accounts.id ASC, transactions.id ASC;",
 				},
 				{
 					Name:  "q13_select_id_name_credit_score_from_custome",
@@ -451,11 +464,11 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q15_select_id_name_credit_score_from_custome",
-					Query: "SELECT id, name, credit_score FROM customers ORDER BY credit_score DESC LIMIT 5;",
+					Query: "SELECT id, name, credit_score FROM customers ORDER BY credit_score DESC, id ASC LIMIT 5;",
 				},
 				{
 					Name:  "q16_select_id_name_credit_score_from_custome",
-					Query: "SELECT id, name, credit_score FROM customers ORDER BY credit_score DESC LIMIT 5 OFFSET 5;",
+					Query: "SELECT id, name, credit_score FROM customers ORDER BY credit_score DESC, id ASC LIMIT 5 OFFSET 5;",
 				},
 			},
 		},
@@ -521,11 +534,11 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q15_select_id_name_age_from_patients_order_b",
-					Query: "SELECT id, name, age FROM patients ORDER BY age DESC LIMIT 5;",
+					Query: "SELECT id, name, age FROM patients ORDER BY age DESC, id ASC LIMIT 5;",
 				},
 				{
 					Name:  "q16_select_id_name_age_from_patients_order_b",
-					Query: "SELECT id, name, age FROM patients ORDER BY age DESC LIMIT 5 OFFSET 5;",
+					Query: "SELECT id, name, age FROM patients ORDER BY age DESC, id ASC LIMIT 5 OFFSET 5;",
 				},
 			},
 		},
@@ -692,7 +705,7 @@ func getSQLRegressionScenarios() []SQLScenario {
 				},
 				{
 					Name:  "q04_select_id_flight_id_passenger_id_price_f",
-					Query: "SELECT id, flight_id, passenger_id, price FROM tickets WHERE price >= 500.00 ORDER BY price DESC;",
+					Query: "SELECT id, flight_id, passenger_id, price FROM tickets WHERE price >= 500.00 ORDER BY price DESC, id ASC;",
 				},
 				{
 					Name:  "q05_select_count_from_passengers",

@@ -2,12 +2,14 @@ package tests
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -37,7 +40,13 @@ import (
 // QueryResult captures execution results, row tuples, and error diagnostics returned for a single statement.
 type QueryResult struct {
 	CommandTag string
-	Rows       [][]string
+	// Rows holds each value in text format, with SQL NULL shown as "NULL".
+	Rows [][]string
+	// Nulls marks the cells of Rows that are SQL NULL, which tells them apart
+	// from the text "NULL". A missing entry means the cell is not NULL.
+	Nulls [][]bool
+	// ColumnOIDs holds the type OID of each result column, when known.
+	ColumnOIDs []uint32
 	Err        error
 	// SQLState is the SQLSTATE code of Err, when the server reported one.
 	SQLState string
@@ -222,11 +231,13 @@ func sendQuery(conn net.Conn, sql string) ([]QueryResult, error) {
 			var colCount int16
 			binary.Read(r, binary.BigEndian, &colCount)
 			row := make([]string, colCount)
+			nulls := make([]bool, colCount)
 			for i := 0; i < int(colCount); i++ {
 				var valLen int32
 				binary.Read(r, binary.BigEndian, &valLen)
 				if valLen == -1 {
 					row[i] = "NULL"
+					nulls[i] = true
 				} else {
 					valBytes := make([]byte, valLen)
 					r.Read(valBytes)
@@ -234,6 +245,10 @@ func sendQuery(conn net.Conn, sql string) ([]QueryResult, error) {
 				}
 			}
 			currentResult.Rows = append(currentResult.Rows, row)
+			currentResult.Nulls = append(currentResult.Nulls, nulls)
+
+		case wire.MessageRowDescription:
+			currentResult.ColumnOIDs = rowDescriptionOIDs(pData)
 
 		case wire.MessageErrorResponse:
 			currentResult.Err = fmt.Errorf("server error payload: %s", string(pData))
@@ -263,6 +278,28 @@ func errorField(payload []byte, field byte) string {
 		payload = payload[end+2:]
 	}
 	return ""
+}
+
+// rowDescriptionOIDs returns the column type OIDs of a RowDescription
+// payload. Each field is a NUL terminated name followed by 18 bytes: table
+// OID, attribute number, type OID, type size, type modifier and format code.
+func rowDescriptionOIDs(payload []byte) []uint32 {
+	if len(payload) < 2 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(payload))
+	payload = payload[2:]
+	oids := make([]uint32, 0, n)
+	for range n {
+		end := bytes.IndexByte(payload, 0)
+		if end < 0 || len(payload) < end+1+18 {
+			break
+		}
+		field := payload[end+1:]
+		oids = append(oids, binary.BigEndian.Uint32(field[6:10]))
+		payload = field[18:]
+	}
+	return oids
 }
 
 func readInt32Helper(r io.Reader) (int32, error) {
@@ -318,6 +355,16 @@ func SplitSQLStatements(content string) []string {
 				i += 2 + end + 1
 			}
 			cur.WriteByte(' ')
+		case c == '\\' && strings.TrimSpace(cur.String()) == "":
+			// A psql meta command such as \c ends at the end of its line (or
+			// at a semicolon), so it never swallows the next statement.
+			end := strings.IndexAny(content[i:], ";\n")
+			if end < 0 {
+				end = len(content) - i
+			}
+			cur.WriteString(content[i : i+end])
+			flush()
+			i += end
 		case c == ';':
 			flush()
 		default:
@@ -377,7 +424,7 @@ func loadAndExecuteFixture(t *testing.T, conn net.Conn, ref *pgSession, fixtureN
 			}
 			continue
 		}
-		if diff := diffStatement(query, got, want); diff != "" {
+		if diff := diffStatement(query, got, want, numericTolerance); diff != "" {
 			t.Errorf("fixture %s: statement %q diverges from PostgreSQL\n%s", fixtureName, query, diff)
 		}
 	}
@@ -401,7 +448,8 @@ const (
 	defaultPGImage = "postgres:18-alpine"
 
 	// refDBPrefix namespaces databases created on the reference, so fixtures
-	// never drop a database that already existed on a shared server.
+	// never drop a database that already existed on a shared server. Names
+	// also get refRunSuffix, see refDBName.
 	refDBPrefix = "penguin_ref_"
 
 	// containerLabel marks containers started here. A container leaked by a
@@ -409,6 +457,15 @@ const (
 	// docker rm -f $(docker ps -q --filter label=penguin-db.pgref)
 	containerLabel = "penguin-db.pgref"
 )
+
+// refRunSuffix is unique to this test process, so concurrent runs against one
+// shared server never drop or connect to each other's databases.
+var refRunSuffix = fmt.Sprintf("_%08x", rand.Uint32())
+
+// refDBName maps a penguin database name to its name on the reference.
+func refDBName(name string) string {
+	return refDBPrefix + strings.ToLower(name) + refRunSuffix
+}
 
 type pgReference struct {
 	cfg  *pgconn.Config
@@ -568,7 +625,9 @@ func (r *pgReference) newSession(t *testing.T) *pgSession {
 }
 
 func (s *pgSession) close() {
-	ctx := context.Background()
+	// Bounded, so a reference that stops responding cannot hang the package.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	_ = s.conn.Close(ctx)
 	if len(s.created) == 0 {
 		return
@@ -597,7 +656,7 @@ var (
 // for transport failures; SQL errors are returned in the results.
 func (s *pgSession) exec(sql string) ([]QueryResult, error) {
 	if m := useDBPattern.FindStringSubmatch(sql); m != nil {
-		conn, err := s.ref.connect(refDBPrefix + strings.ToLower(m[1]))
+		conn, err := s.ref.connect(refDBName(m[1]))
 		if err != nil {
 			return fromPGResults(nil, err)
 		}
@@ -608,7 +667,7 @@ func (s *pgSession) exec(sql string) ([]QueryResult, error) {
 
 	created := ""
 	if m := dbDDLPattern.FindStringSubmatch(sql); m != nil {
-		name := refDBPrefix + strings.ToLower(m[3])
+		name := refDBName(m[3])
 		if strings.EqualFold(m[1], "CREATE") {
 			// C collation orders text by bytes, like penguin does.
 			sql = "CREATE DATABASE " + pgIdent(name) + " TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
@@ -621,7 +680,10 @@ func (s *pgSession) exec(sql string) ([]QueryResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	results, err := fromPGResults(s.conn.Exec(ctx, sql).ReadAll())
-	if err == nil && created != "" && results[len(results)-1].Err == nil {
+	// Track the database unless the server rejected the CREATE. After a
+	// transport error the outcome is unknown, so it is tracked too; the
+	// cleanup uses DROP DATABASE IF EXISTS and tolerates a missing database.
+	if created != "" && (err != nil || len(results) > 0 && results[len(results)-1].Err == nil) {
 		s.created = append(s.created, created)
 	}
 	return results, err
@@ -633,16 +695,22 @@ func fromPGResults(results []*pgconn.Result, err error) ([]QueryResult, error) {
 	out := make([]QueryResult, 0, len(results)+1)
 	for _, r := range results {
 		qr := QueryResult{CommandTag: r.CommandTag.String(), Err: r.Err}
+		for _, fd := range r.FieldDescriptions {
+			qr.ColumnOIDs = append(qr.ColumnOIDs, fd.DataTypeOID)
+		}
 		for _, row := range r.Rows {
 			cells := make([]string, len(row))
+			nulls := make([]bool, len(row))
 			for i, v := range row {
 				if v == nil {
 					cells[i] = "NULL"
+					nulls[i] = true
 				} else {
 					cells[i] = string(v)
 				}
 			}
 			qr.Rows = append(qr.Rows, cells)
+			qr.Nulls = append(qr.Nulls, nulls)
 		}
 		out = append(out, qr)
 	}
@@ -668,14 +736,22 @@ func pgIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
+// numericTolerance is the relative tolerance for values in numeric columns.
+// It absorbs representation differences such as numeric "120.00" against
+// float "120", or rounding in the last digit, while single precision drift
+// (around 1e-8 and up) is still reported.
+const numericTolerance = 1e-12
+
 // diffStatement compares penguin's results for one query string with the
-// reference results. It describes the first divergence, or returns "".
-func diffStatement(query string, got, want []QueryResult) string {
+// reference results. Values in numeric columns compare by number within the
+// relative tolerance tol; everything else compares as exact text. It
+// describes the first divergence, or returns "".
+func diffStatement(query string, got, want []QueryResult, tol float64) string {
 	if len(got) != len(want) {
 		return fmt.Sprintf("result count: penguin returned %d, PostgreSQL returned %d", len(got), len(want))
 	}
 	for i := range want {
-		if diff := diffResult(query, got[i], want[i]); diff != "" {
+		if diff := diffResult(query, got[i], want[i], tol); diff != "" {
 			if len(want) > 1 {
 				diff = fmt.Sprintf("statement %d: %s", i+1, diff)
 			}
@@ -685,7 +761,7 @@ func diffStatement(query string, got, want []QueryResult) string {
 	return ""
 }
 
-func diffResult(query string, got, want QueryResult) string {
+func diffResult(query string, got, want QueryResult, tol float64) string {
 	switch {
 	case got.Err != nil && want.Err != nil:
 		if got.SQLState != want.SQLState {
@@ -699,7 +775,9 @@ func diffResult(query string, got, want QueryResult) string {
 		return fmt.Sprintf("PostgreSQL failed with SQLSTATE %s but penguin succeeded (%s)\nPostgreSQL: %v",
 			want.SQLState, got.CommandTag, want.Err)
 	}
-	if diff := diffRows(got.Rows, want.Rows, orderByPattern.MatchString(query)); diff != "" {
+	numeric := numericColumns(want.ColumnOIDs)
+	ordered := orderByPattern.MatchString(query)
+	if diff := diffRows(comparableRows(got, numeric), comparableRows(want, numeric), ordered, tol); diff != "" {
 		return diff
 	}
 	if got.CommandTag != want.CommandTag {
@@ -708,57 +786,122 @@ func diffResult(query string, got, want QueryResult) string {
 	return ""
 }
 
-// diffRows compares result rows. Without ORDER BY the row order is undefined,
-// so both sides are sorted before comparing.
-func diffRows(got, want [][]string, ordered bool) string {
-	if !ordered {
-		got, want = sortedRows(got), sortedRows(want)
+// numericColumns marks the columns PostgreSQL reports as numeric. The
+// reference decides because it is the oracle, while penguin may type an
+// expression column such as an aggregate differently.
+func numericColumns(oids []uint32) []bool {
+	out := make([]bool, len(oids))
+	for i, oid := range oids {
+		switch oid {
+		case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID,
+			pgtype.Float4OID, pgtype.Float8OID, pgtype.NumericOID:
+			out[i] = true
+		}
 	}
-	at := firstRowMismatch(got, want)
+	return out
+}
+
+// cell is one result value prepared for comparison.
+type cell struct {
+	text string
+	null bool
+	// number is set when the value is in a numeric column and parses.
+	number bool
+	num    float64
+}
+
+// comparableRows prepares the rows of r for comparison. numeric marks the
+// columns whose values compare by number rather than by text.
+func comparableRows(r QueryResult, numeric []bool) [][]cell {
+	out := make([][]cell, len(r.Rows))
+	for i, row := range r.Rows {
+		cells := make([]cell, len(row))
+		for j, v := range row {
+			c := cell{text: v, null: i < len(r.Nulls) && j < len(r.Nulls[i]) && r.Nulls[i][j]}
+			if !c.null && j < len(numeric) && numeric[j] {
+				if f, err := strconv.ParseFloat(v, 64); err == nil {
+					c.number, c.num = true, f
+				}
+			}
+			cells[j] = c
+		}
+		out[i] = cells
+	}
+	return out
+}
+
+// compareCells orders two values: NULL first, then numbers by value and text
+// by bytes. Values that are equal for the comparison return 0, so sorting
+// and matching use the same rule.
+func compareCells(a, b cell, tol float64) int {
+	switch {
+	case a.null || b.null:
+		return cmp.Compare(boolRank(b.null), boolRank(a.null))
+	case a.text == b.text:
+		return 0
+	case a.number && b.number:
+		if math.Abs(a.num-b.num) <= tol*math.Max(math.Abs(a.num), math.Abs(b.num)) {
+			return 0
+		}
+		return cmp.Compare(a.num, b.num)
+	default:
+		return strings.Compare(a.text, b.text)
+	}
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func compareRows(a, b []cell, tol float64) int {
+	for i := range min(len(a), len(b)) {
+		if c := compareCells(a[i], b[i], tol); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+// diffRows compares result rows. Without ORDER BY the row order is undefined,
+// so both sides are sorted with the comparison rule before comparing, which
+// keeps duplicate rows significant.
+func diffRows(got, want [][]cell, ordered bool, tol float64) string {
+	if !ordered {
+		got, want = sortedRows(got, tol), sortedRows(want, tol)
+	}
+	at := firstRowMismatch(got, want, tol)
 	if at < 0 {
 		return ""
 	}
 	msg := fmt.Sprintf("rows differ, first at row %d", at+1)
-	if ordered && firstRowMismatch(sortedRows(got), sortedRows(want)) < 0 {
+	if ordered && firstRowMismatch(sortedRows(got, tol), sortedRows(want, tol), tol) < 0 {
 		msg = "same rows in a different order; the ORDER BY is probably not total, add a tiebreaker column"
 	}
 	return fmt.Sprintf("%s\npenguin (%d rows):\n%sPostgreSQL (%d rows):\n%s",
 		msg, len(got), formatRows(got, at), len(want), formatRows(want, at))
 }
 
-func sortedRows(rows [][]string) [][]string {
+func sortedRows(rows [][]cell, tol float64) [][]cell {
 	out := slices.Clone(rows)
-	slices.SortFunc(out, slices.Compare[[]string])
+	slices.SortStableFunc(out, func(a, b []cell) int { return compareRows(a, b, tol) })
 	return out
 }
 
-func firstRowMismatch(got, want [][]string) int {
+func firstRowMismatch(got, want [][]cell, tol float64) int {
 	for i := range max(len(got), len(want)) {
-		if i >= len(got) || i >= len(want) || !slices.EqualFunc(got[i], want[i], cellsEqual) {
+		if i >= len(got) || i >= len(want) || len(got[i]) != len(want[i]) || compareRows(got[i], want[i], tol) != 0 {
 			return i
 		}
 	}
 	return -1
 }
 
-// cellsEqual compares two text format values. Numbers compare by value with a
-// tight relative tolerance, so representation differences such as numeric
-// "120.00" against float "120", or rounding in the last digit, still match,
-// while single precision drift (around 1e-7) is reported.
-func cellsEqual(a, b string) bool {
-	if a == b {
-		return true
-	}
-	x, errX := strconv.ParseFloat(a, 64)
-	y, errY := strconv.ParseFloat(b, 64)
-	if errX != nil || errY != nil {
-		return false
-	}
-	return math.Abs(x-y) <= 1e-12*math.Max(math.Abs(x), math.Abs(y))
-}
-
 // formatRows renders a window of rows around index mark, which is flagged.
-func formatRows(rows [][]string, mark int) string {
+// SQL NULL is shown as (null), so it reads differently from the text NULL.
+func formatRows(rows [][]cell, mark int) string {
 	if len(rows) == 0 {
 		return "    (no rows)\n"
 	}
@@ -773,7 +916,14 @@ func formatRows(rows [][]string, mark int) string {
 		if i == mark {
 			flag = "> "
 		}
-		fmt.Fprintf(&b, "  %s%3d | %s\n", flag, i+1, strings.Join(rows[i], " | "))
+		vals := make([]string, len(rows[i]))
+		for j, c := range rows[i] {
+			vals[j] = c.text
+			if c.null {
+				vals[j] = "(null)"
+			}
+		}
+		fmt.Fprintf(&b, "  %s%3d | %s\n", flag, i+1, strings.Join(vals, " | "))
 	}
 	if end < len(rows) {
 		fmt.Fprintf(&b, "    ... %d rows after\n", len(rows)-end)
@@ -818,6 +968,21 @@ func TestSplitSQLStatements(t *testing.T) {
 			want: []string{"\\c test_db;", "SELECT 1;"},
 		},
 		{
+			name: "psql meta command ends at newline",
+			in:   "\\c test_db\nCREATE TABLE t (id INT);",
+			want: []string{"\\c test_db;", "CREATE TABLE t (id INT);"},
+		},
+		{
+			name: "psql meta command followed by statement on same line",
+			in:   "\\c test_db; SELECT 1;",
+			want: []string{"\\c test_db;", "SELECT 1;"},
+		},
+		{
+			name: "psql meta command at end of input",
+			in:   "SELECT 1;\r\n\\connect other",
+			want: []string{"SELECT 1;", "\\connect other;"},
+		},
+		{
 			name: "only comments and blanks",
 			in:   "-- nothing\n\n;  ;\n",
 			want: nil,
@@ -840,11 +1005,28 @@ func TestDiffStatement(t *testing.T) {
 	fail := func(state string) []QueryResult {
 		return []QueryResult{{Err: errors.New("boom " + state), SQLState: state}}
 	}
+	// typed sets the column type OIDs of a single result.
+	typed := func(r []QueryResult, oids ...uint32) []QueryResult {
+		r[0].ColumnOIDs = oids
+		return r
+	}
+	// nulls marks cells of a single result as SQL NULL.
+	nulls := func(r []QueryResult, marks ...[]bool) []QueryResult {
+		r[0].Nulls = marks
+		return r
+	}
+	const (
+		text    = pgtype.TextOID
+		numeric = pgtype.NumericOID
+		float8  = pgtype.Float8OID
+		int4    = pgtype.Int4OID
+	)
 	tests := []struct {
 		name     string
 		query    string
 		got      []QueryResult
 		want     []QueryResult
+		tol      float64 // numericTolerance when zero
 		wantDiff string
 	}{
 		{
@@ -870,13 +1052,69 @@ func TestDiffStatement(t *testing.T) {
 			name:  "numeric representation differences match",
 			query: "SELECT a, b FROM t;",
 			got:   ok("SELECT 1", []string{"120", "35.421052631578945"}),
-			want:  ok("SELECT 1", []string{"120.00", "35.4210526315789474"}),
+			want:  typed(ok("SELECT 1", []string{"120.00", "35.4210526315789474"}), numeric, numeric),
 		},
 		{
 			name:     "single precision drift is reported",
 			query:    "SELECT avg(p) FROM t;",
 			got:      ok("SELECT 1", []string{"89.43105265968724"}),
-			want:     ok("SELECT 1", []string{"89.43105263157895"}),
+			want:     typed(ok("SELECT 1", []string{"89.43105263157895"}), float8),
+			wantDiff: "rows differ, first at row 1",
+		},
+		{
+			name:  "single precision drift within a looser tolerance",
+			query: "SELECT avg(p) FROM t;",
+			got:   ok("SELECT 1", []string{"89.43105265968724"}),
+			want:  typed(ok("SELECT 1", []string{"89.43105263157895"}), float8),
+			tol:   knownDiffTolerance,
+		},
+		{
+			name:     "looser tolerance still checks text",
+			query:    "SELECT name, avg(p) FROM t GROUP BY name;",
+			got:      ok("SELECT 1", []string{"b", "89.43105265968724"}),
+			want:     typed(ok("SELECT 1", []string{"a", "89.43105263157895"}), text, float8),
+			tol:      knownDiffTolerance,
+			wantDiff: "rows differ, first at row 1",
+		},
+		{
+			name:     "looser tolerance still checks one sided failure",
+			query:    "SELECT avg(p) FROM t;",
+			got:      fail("42P01"),
+			want:     typed(ok("SELECT 1", []string{"89.43105263157895"}), float8),
+			tol:      knownDiffTolerance,
+			wantDiff: "penguin failed but PostgreSQL succeeded",
+		},
+		{
+			name:     "numbers in a text column are compared exactly",
+			query:    "SELECT code FROM t;",
+			got:      ok("SELECT 1", []string{"1"}),
+			want:     typed(ok("SELECT 1", []string{"001"}), text),
+			wantDiff: "rows differ, first at row 1",
+		},
+		{
+			name:  "unordered numeric rows match by value",
+			query: "SELECT a FROM t;",
+			got:   ok("SELECT 2", []string{"10"}, []string{"2"}),
+			want:  typed(ok("SELECT 2", []string{"02.00"}, []string{"10.00"}), numeric),
+		},
+		{
+			name:     "unordered duplicate rows still count",
+			query:    "SELECT a FROM t;",
+			got:      ok("SELECT 3", []string{"1"}, []string{"1"}, []string{"2"}),
+			want:     typed(ok("SELECT 3", []string{"1"}, []string{"2"}, []string{"2"}), int4),
+			wantDiff: "rows differ",
+		},
+		{
+			name:  "SQL NULL matches SQL NULL",
+			query: "SELECT a FROM t;",
+			got:   nulls(ok("SELECT 1", []string{"NULL"}), []bool{true}),
+			want:  nulls(typed(ok("SELECT 1", []string{"NULL"}), text), []bool{true}),
+		},
+		{
+			name:     "SQL NULL differs from the text NULL",
+			query:    "SELECT a FROM t;",
+			got:      nulls(ok("SELECT 1", []string{"NULL"}), []bool{true}),
+			want:     typed(ok("SELECT 1", []string{"NULL"}), text),
 			wantDiff: "rows differ, first at row 1",
 		},
 		{
@@ -937,7 +1175,11 @@ func TestDiffStatement(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			diff := diffStatement(tc.query, tc.got, tc.want)
+			tol := tc.tol
+			if tol == 0 {
+				tol = numericTolerance
+			}
+			diff := diffStatement(tc.query, tc.got, tc.want, tol)
 			if tc.wantDiff == "" && diff != "" {
 				t.Fatalf("expected no difference, got:\n%s", diff)
 			}

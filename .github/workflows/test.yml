@@ -44,6 +44,9 @@ jobs:
         working-directory: proto
 
       - name: Run tests
+        # An explicit bash shell runs with pipefail, so a failing go test still
+        # fails the step even though its output is piped through tee.
+        shell: bash
         env:
           PENGUIN_PG_DSN: postgres://postgres@localhost:5432/postgres?sslmode=disable
           PENGUIN_PG_REQUIRED: "1"
