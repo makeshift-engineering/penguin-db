@@ -37,3 +37,7 @@ gen
 # Local databases and temporary data folders
 data/
 test_data/
+
+# Build output and local dev logs
+bin/
+.run/
