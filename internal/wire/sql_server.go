@@ -388,8 +388,10 @@ func (s *Server) startSession(cc *clientConn, session *Session, minor int32, par
 	}
 	// Report the database the session actually uses, empty when the startup
 	// one was not adopted, so a client never has to guess.
-	msgs = append(msgs, encodeParameterStatus(ParamDatabase, session.ActiveDatabase))
-	msgs = append(msgs, encodeReadyForQuery('I'))
+	msgs = append(msgs,
+		encodeParameterStatus(ParamDatabase, session.ActiveDatabase),
+		encodeReadyForQuery('I'),
+	)
 	return cc.sendAndFlush(msgs...)
 }
 

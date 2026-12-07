@@ -373,7 +373,8 @@ func (m *Model) echoStatement(sql string) {
 		if i == 0 {
 			sb.WriteString(FormatPrompt(m.activeDb))
 		} else {
-			sb.WriteString("\n");sb.WriteString(FormatContinuationPrompt(m.activeDb))
+			sb.WriteString("\n")
+			sb.WriteString(FormatContinuationPrompt(m.activeDb))
 		}
 		sb.WriteString(line)
 	}
