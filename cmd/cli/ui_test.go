@@ -2,8 +2,38 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
+
+// TestTypingDoesNotScrollOutput guards against the viewport's default bindings
+// (b, space, f, j, k and friends) scrolling the output while SQL is typed.
+func TestTypingDoesNotScrollOutput(t *testing.T) {
+	m := NewModel(nil, "localhost", 5432, "")
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	m.appendOutput(strings.Repeat("line\n", 200))
+	bottom := m.viewport.YOffset()
+	if bottom == 0 {
+		t.Fatal("expected output taller than the viewport")
+	}
+
+	for _, r := range "b fjkudhl" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if got := m.viewport.YOffset(); got != bottom {
+		t.Fatalf("typing scrolled the output: offset %d, want %d", got, bottom)
+	}
+	if got := m.textInput.Value(); got != "b fjkudhl" {
+		t.Fatalf("input = %q, want %q", got, "b fjkudhl")
+	}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if got := m.viewport.YOffset(); got >= bottom {
+		t.Fatalf("pgup did not scroll: offset %d, bottom %d", got, bottom)
+	}
+}
 
 func TestIsDestructive(t *testing.T) {
 	tests := []struct {

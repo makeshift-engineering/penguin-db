@@ -73,9 +73,9 @@ func TestTruncateCell(t *testing.T) {
 		want  string
 	}{
 		{name: "fits", in: "abc", width: 3, want: "abc"},
-		{name: "ascii", in: "abcdef", width: 4, want: "abc…"},
-		{name: "wide chars", in: "日本語", width: 4, want: "日…"},
-		{name: "width one", in: "abc", width: 1, want: "…"},
+		{name: "ascii", in: "abcdef", width: 5, want: "ab..."},
+		{name: "wide chars", in: "日本語", width: 5, want: "日..."},
+		{name: "narrow", in: "abcdef", width: 2, want: ".."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

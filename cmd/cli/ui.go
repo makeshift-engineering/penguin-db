@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
@@ -42,7 +43,7 @@ func isDestructive(sql string) (destructive bool, reason string) {
 		return false, ""
 	}
 
-	const noWhere = "No WHERE clause detected — this will affect every row."
+	const noWhere = "No WHERE clause detected - this will affect every row."
 	for _, stmt := range prog.Statements {
 		switch s := stmt.(type) {
 		case *ast.DropTableStmt, *ast.DropDatabaseStmt:
@@ -92,6 +93,7 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 
 	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(20))
 	vp.SoftWrap = true // wrap long scrollback lines instead of letting them run off-screen
+	vp.KeyMap = outputKeyMap()
 
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
@@ -112,6 +114,24 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 
 	m.appendOutput(RenderBanner(host, port, activeDb, 0))
 	return m
+}
+
+// outputKeyMap returns the scroll bindings for the output viewport. Every key
+// press reaches both the input box and the viewport, so the viewport's default
+// bindings (b, f, space, u, d, j, k, h, l and the arrows) would scroll the output
+// while the user types SQL. Only keys the input box does not use are kept.
+func outputKeyMap() viewport.KeyMap {
+	disabled := key.NewBinding(key.WithDisabled())
+	return viewport.KeyMap{
+		PageUp:       key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),
+		PageDown:     key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdn", "page down")),
+		Up:           key.NewBinding(key.WithKeys("shift+up"), key.WithHelp("shift+up", "scroll up")),
+		Down:         key.NewBinding(key.WithKeys("shift+down"), key.WithHelp("shift+down", "scroll down")),
+		HalfPageUp:   disabled,
+		HalfPageDown: disabled,
+		Left:         disabled,
+		Right:        disabled,
+	}
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -295,7 +315,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.historyIdx = -1
 
 			// Display input line in viewport with appropriate prompt. The viewport's
-			// SoftWrap handles long statements — no manual wrapping needed here.
+			// SoftWrap handles long statements - no manual wrapping needed here.
 			if len(m.multiBuffer) == 1 {
 				m.appendOutput(fmt.Sprintf("\n%s %s", FormatPrompt(m.activeDb), val))
 			} else {
@@ -347,7 +367,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // statusWidth is the fixed column budget reserved for the status indicator
-// beside the input box (loading spinner, confirm hint, or "db: x │ NN%").
+// beside the input box (loading spinner, confirm hint, or "db: x | NN%").
 // Longer status content is truncated rather than allowed to overflow.
 const statusWidth = 30
 
@@ -362,7 +382,7 @@ func (m *Model) termWidth() int {
 
 // setPrompt updates the text input's prompt and immediately resyncs the input's
 // width, since the prompt's rendered width (e.g. "penguin (dbname) > ") changes
-// whenever the active database or input mode changes — not just on resize.
+// whenever the active database or input mode changes - not just on resize.
 func (m *Model) setPrompt(prompt string) {
 	m.textInput.Prompt = prompt
 	m.syncInputWidth()
@@ -391,7 +411,7 @@ func (m *Model) exportLastResultCSV(filename string) string {
 	}
 	res := m.lastResult
 	if res == nil || res.Error != nil || len(res.Columns) == 0 {
-		return FormatErrorBox("no exportable result set — run a SELECT first", m.termWidth())
+		return FormatErrorBox("no exportable result set - run a SELECT first", m.termWidth())
 	}
 
 	f, err := os.Create(filename)
@@ -437,7 +457,7 @@ func (m *Model) View() tea.View {
 	case m.confirmSQL != "":
 		statusIndicator = StyleWarningText.Render(" awaiting confirmation (y/n)")
 	default:
-		statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s │ %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
+		statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
 	}
 	statusIndicator = lipgloss.NewStyle().MaxWidth(statusWidth).Render(statusIndicator)
 
@@ -454,7 +474,7 @@ func (m *Model) View() tea.View {
 
 	divider := lipgloss.NewStyle().
 		Foreground(ColorPrimaryDim).
-		Render(strings.Repeat("─", w))
+		Render(strings.Repeat("-", w))
 
 	return tea.NewView(lipgloss.JoinVertical(
 		lipgloss.Left,

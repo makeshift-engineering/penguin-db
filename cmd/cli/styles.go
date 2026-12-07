@@ -207,7 +207,7 @@ func RenderBanner(host string, port int, db string, availWidth int) string {
 	wrapStyle := lipgloss.NewStyle().Width(contentWidth)
 
 	statusLine := wrapStyle.Render(fmt.Sprintf(" %s %s  %s %s:%d  %s %s",
-		lipgloss.NewStyle().Foreground(ColorPrimary).Render("● Connected"),
+		lipgloss.NewStyle().Foreground(ColorPrimary).Render("* Connected"),
 		lipgloss.NewStyle().Foreground(ColorTextDim).Render("|"),
 		lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true).Render("Host:"),
 		host, port,
@@ -262,9 +262,9 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 			tag = "OK"
 		}
 		stats := fmt.Sprintf("%s %s   %s %s",
-			StyleStatusTag.Render("✓ "+tag),
+			StyleStatusTag.Render("OK "+tag),
 			lipgloss.NewStyle().Foreground(ColorTextDim).Render("|"),
-			StyleTiming.Render(fmt.Sprintf("⏱ %v", res.ExecutionTime)),
+			StyleTiming.Render(fmt.Sprintf("time: %v", res.ExecutionTime)),
 			lipgloss.NewStyle().Foreground(ColorPrimary).Render(fmt.Sprintf("[db: %s]", sanitizeLine(res.ActiveDatabase))),
 		)
 		return StyleSuccessBox.Render(stats)
@@ -355,13 +355,13 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	sb.WriteString(t.Render())
 
 	footer := fmt.Sprintf("%s  %s  %s  %s",
-		StyleStatusTag.Render(fmt.Sprintf("✓ %d row(s)", len(res.Rows))),
+		StyleStatusTag.Render(fmt.Sprintf("%d row(s)", len(res.Rows))),
 		lipgloss.NewStyle().Foreground(ColorTextDim).Render("|"),
-		StyleTiming.Render(fmt.Sprintf("⏱ %v", res.ExecutionTime)),
+		StyleTiming.Render(fmt.Sprintf("time: %v", res.ExecutionTime)),
 		lipgloss.NewStyle().Foreground(ColorPrimary).Render(tag),
 	)
 	if wasTruncated {
-		footer += "  " + StyleMuted.Render("(columns truncated — widen terminal for full view)")
+		footer += "  " + StyleMuted.Render("(columns truncated - widen terminal for full view)")
 	}
 	sb.WriteString("\n" + footer)
 
@@ -470,10 +470,10 @@ func truncateCell(s string, width int) string {
 	if lipgloss.Width(s) <= width {
 		return s
 	}
-	if width <= 1 {
-		return "…"
+	if width <= 3 {
+		return strings.Repeat(".", max(width, 0))
 	}
-	return ansi.Truncate(s, width, "…")
+	return ansi.Truncate(s, width, "...")
 }
 
 // sanitizeText strips terminal escape sequences and control characters from
@@ -571,7 +571,7 @@ func FormatPGErrorBox(pgErr *PGError, availWidth int) string {
 		boxStyle = StyleWarningBox
 	}
 
-	// Header: [SEVERITY] SQLSTATE <code> · pos <N>
+	// Header: [SEVERITY] SQLSTATE <code>  pos <N>
 	var headerParts []string
 	headerParts = append(headerParts, titleStyle.Render(severity))
 	if pgErr.Code != "" {
@@ -655,9 +655,9 @@ func FormatConfirmBox(sql, reason string, availWidth int) string {
 // FormatConfirmResolved renders a short one-line record of how a confirmation was resolved.
 func FormatConfirmResolved(confirmed bool) string {
 	if confirmed {
-		return StyleTiming.Render("→ confirmed, executing…")
+		return StyleTiming.Render("-> confirmed, executing...")
 	}
-	return StyleMuted.Render("→ cancelled")
+	return StyleMuted.Render("-> cancelled")
 }
 
 // FormatHistory renders the list of previously executed statements, wrapping each
@@ -711,6 +711,7 @@ func FormatHelpPanel(availWidth int) string {
 		{"\\c db_name", "Shortcut: switch active working database"},
 		{"\\history", "Shortcut: list previously executed statements"},
 		{"\\export file.csv", "Shortcut: export the last result set to CSV"},
+		{"PgUp / PgDn, Shift+Up / Shift+Down", "Scroll the output by a page or a line"},
 		{"\\clear", "Clear TUI screen terminal output"},
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
 	}
