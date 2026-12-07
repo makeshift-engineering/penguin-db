@@ -3,8 +3,8 @@ package main
 import (
 	"encoding/csv"
 	"fmt"
+	"io"
 	"os"
-	"regexp"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
@@ -12,6 +12,11 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/diagnostic"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/lexer"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/parser"
 )
 
 // QueryResultMsg is emitted when a SQL query execution completes.
@@ -19,24 +24,40 @@ type QueryResultMsg struct {
 	Result *QueryResult
 }
 
-// Heuristics for flagging statements worth a confirmation prompt before they run.
-var (
-	reDropOrTruncate = regexp.MustCompile(`(?i)^\s*(DROP\s+(TABLE|DATABASE)|TRUNCATE)\b`)
-	reDeleteOrUpdate = regexp.MustCompile(`(?i)^\s*(DELETE\s+FROM|UPDATE)\b`)
-	reHasWhere       = regexp.MustCompile(`(?i)\bWHERE\b`)
-)
-
 // isDestructive flags statements that can cause irreversible or broad data loss,
 // returning a human-readable reason to show in the confirmation panel.
+//
+// It runs the gateway's own lexer and parser, so string literals, comments and
+// subquery clauses cannot hide a DROP or fake a WHERE, and every statement in a
+// multi-statement input is checked. Input that fails to parse is not flagged:
+// the gateway rejects the whole query before running any of it.
 func isDestructive(sql string) (destructive bool, reason string) {
-	switch {
-	case reDropOrTruncate.MatchString(sql):
-		return true, "This permanently drops or empties a table or database."
-	case reDeleteOrUpdate.MatchString(sql) && !reHasWhere.MatchString(sql):
-		return true, "No WHERE clause detected — this will affect every row."
-	default:
+	lex := lexer.NewLexer("query", sql)
+	tokens := lex.Tokenize()
+	if lex.Diagnostics().HasErrors() {
 		return false, ""
 	}
+	prog, err := parser.New(tokens, &diagnostic.Source{Name: "query", Text: sql}).Parse()
+	if err != nil || prog == nil {
+		return false, ""
+	}
+
+	const noWhere = "No WHERE clause detected — this will affect every row."
+	for _, stmt := range prog.Statements {
+		switch s := stmt.(type) {
+		case *ast.DropTableStmt, *ast.DropDatabaseStmt:
+			return true, "This permanently drops a table or database."
+		case *ast.UpdateStmt:
+			if s.Where == nil {
+				return true, noWhere
+			}
+		case *ast.DeleteStmt:
+			if s.Where == nil {
+				return true, noWhere
+			}
+		}
+	}
+	return false, ""
 }
 
 // Model defines the Bubbletea application state machine.
@@ -183,6 +204,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "enter":
+			// One statement at a time: the client has a single connection, so
+			// input waits until the running query's result arrives.
+			if m.loading {
+				return m, nil
+			}
 			val := m.textInput.Value()
 			trimmed := strings.TrimSpace(val)
 
@@ -361,27 +387,35 @@ func (m *Model) exportLastResultCSV(filename string) string {
 	if err != nil {
 		return FormatErrorBox(fmt.Sprintf("could not create file: %v", err), m.termWidth())
 	}
-	defer f.Close()
+	if err := writeResultCSV(f, res); err != nil {
+		_ = f.Close()
+		return FormatErrorBox(fmt.Sprintf("failed writing csv: %v", err), m.termWidth())
+	}
+	// Close can surface a write the OS deferred, so check it before reporting success.
+	if err := f.Close(); err != nil {
+		return FormatErrorBox(fmt.Sprintf("failed writing csv: %v", err), m.termWidth())
+	}
 
-	w := csv.NewWriter(f)
+	return StyleSuccessBox.Render(fmt.Sprintf("Exported %d row(s) to %s", len(res.Rows), filename))
+}
+
+// writeResultCSV writes a header row of column names followed by every data row.
+func writeResultCSV(out io.Writer, res *QueryResult) error {
+	w := csv.NewWriter(out)
 	headers := make([]string, len(res.Columns))
 	for i, c := range res.Columns {
 		headers[i] = c.Name
 	}
 	if err := w.Write(headers); err != nil {
-		return FormatErrorBox(fmt.Sprintf("failed writing csv: %v", err), m.termWidth())
+		return err
 	}
 	for _, row := range res.Rows {
 		if err := w.Write(row); err != nil {
-			return FormatErrorBox(fmt.Sprintf("failed writing csv: %v", err), m.termWidth())
+			return err
 		}
 	}
 	w.Flush()
-	if err := w.Error(); err != nil {
-		return FormatErrorBox(fmt.Sprintf("failed writing csv: %v", err), m.termWidth())
-	}
-
-	return StyleSuccessBox.Render(fmt.Sprintf("Exported %d row(s) to %s", len(res.Rows), filename))
+	return w.Error()
 }
 
 func (m *Model) View() tea.View {
@@ -421,7 +455,11 @@ func (m *Model) View() tea.View {
 
 func execQueryCmd(client *PGClient, sql string) tea.Cmd {
 	return func() tea.Msg {
-		res, _ := client.ExecuteQuery(sql)
+		res, err := client.ExecuteQuery(sql)
+		if res == nil {
+			// Guard the renderer: a nil result renders as nothing at all.
+			res = &QueryResult{Error: err}
+		}
 		return QueryResultMsg{Result: res}
 	}
 }

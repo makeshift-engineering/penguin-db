@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,9 +51,21 @@ type QueryResult struct {
 	Error          error
 }
 
+// maxFrameSize caps the payload length accepted from the server, so a corrupt
+// or hostile length field cannot trigger an unbounded allocation.
+const maxFrameSize = 64 << 20
+
 // PGClient manages TCP connection and wire protocol communication with PenguinDB SQL Gateway.
 type PGClient struct {
-	conn      net.Conn
+	// execMu serializes Connect and ExecuteQuery so only one exchange uses the
+	// socket at a time. It also guards activeDb and serverVer.
+	execMu sync.Mutex
+
+	// connMu guards conn. It is never held across network I/O, so Close can
+	// interrupt a running query without waiting for it to finish.
+	connMu sync.Mutex
+	conn   net.Conn
+
 	host      string
 	port      int
 	user      string
@@ -78,26 +91,49 @@ func NewPGClient(host string, port int, user, database string) *PGClient {
 
 // Connect dials the Gateway TCP socket and completes the PostgreSQL wire protocol v3 handshake.
 func (c *PGClient) Connect() error {
+	c.execMu.Lock()
+	defer c.execMu.Unlock()
+	_, err := c.connect()
+	return err
+}
+
+// connect dials and handshakes a new connection, then publishes it as c.conn.
+// The caller must hold execMu.
+func (c *PGClient) connect() (net.Conn, error) {
 	addr := net.JoinHostPort(c.host, strconv.Itoa(c.port))
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("connection failed to %s: %w", addr, err)
+		return nil, fmt.Errorf("connection failed to %s: %w", addr, err)
 	}
-	c.conn = conn
+	if err := c.handshake(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 
+	c.connMu.Lock()
+	old := c.conn
+	c.conn = conn
+	c.connMu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return conn, nil
+}
+
+// handshake runs the SSL negotiation and startup exchange on a fresh socket.
+// The caller must hold execMu and closes conn if this returns an error.
+func (c *PGClient) handshake(conn net.Conn) error {
 	// Enforce 30-second deadline for full startup handshake
-	_ = c.conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	// 1. Send SSLRequest (decline SSL fallback)
 	sslReq := []byte{0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F}
-	if _, err := c.conn.Write(sslReq); err != nil {
-		c.Close()
+	if _, err := conn.Write(sslReq); err != nil {
 		return fmt.Errorf("SSLRequest write failed: %w", err)
 	}
 
 	var sslResp [1]byte
-	if _, err := io.ReadFull(c.conn, sslResp[:]); err != nil {
-		c.Close()
+	if _, err := io.ReadFull(conn, sslResp[:]); err != nil {
 		return fmt.Errorf("SSL response read failed: %w", err)
 	}
 
@@ -112,30 +148,18 @@ func (c *PGClient) Connect() error {
 	startup := make([]byte, 4, 4+payload.Len())
 	binary.BigEndian.PutUint32(startup, uint32(payload.Len()+4))
 	startup = append(startup, payload.Bytes()...)
-	if _, err := c.conn.Write(startup); err != nil {
-		c.Close()
+	if _, err := conn.Write(startup); err != nil {
 		return fmt.Errorf("StartupMessage write failed: %w", err)
 	}
 
 	// 3. Read Authentication & ReadyForQuery packet stream
 	for {
-		var typeByte [1]byte
-		if _, err := io.ReadFull(c.conn, typeByte[:]); err != nil {
-			c.Close()
+		msgType, pData, err := readFrame(conn)
+		if err != nil {
 			return fmt.Errorf("handshake stream read error: %w", err)
 		}
-		pLen, err := c.readInt32()
-		if err != nil {
-			c.Close()
-			return err
-		}
-		pData := make([]byte, pLen-4)
-		if _, err := io.ReadFull(c.conn, pData); err != nil {
-			c.Close()
-			return err
-		}
 
-		switch typeByte[0] {
+		switch msgType {
 		case MsgAuth:
 			// Trust Auth Success
 		case MsgParameterStatus:
@@ -146,41 +170,69 @@ func (c *PGClient) Connect() error {
 				c.serverVer = v
 			}
 		case MsgErrorResponse:
-			c.Close()
-			return fmt.Errorf("handshake rejected: %s", string(pData))
+			return fmt.Errorf("handshake rejected: %s", c.parseErrorResponse(pData))
 		case MsgReadyForQuery:
 			// Reset socket deadline for interactive operations
-			_ = c.conn.SetDeadline(time.Time{})
+			_ = conn.SetDeadline(time.Time{})
 			return nil
 		}
 	}
 }
 
-// Close sends MsgTerminate packet and closes TCP connection cleanly.
+// Close sends MsgTerminate packet and closes TCP connection cleanly. It is
+// safe to call while ExecuteQuery runs on another goroutine: closing the
+// socket makes that query fail with a network error instead of blocking.
 func (c *PGClient) Close() {
-	if c.conn != nil {
+	c.connMu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.connMu.Unlock()
+	if conn != nil {
 		termMsg := []byte{MsgTerminate, 0, 0, 0, 4}
-		_, _ = c.conn.Write(termMsg)
-		_ = c.conn.Close()
-		c.conn = nil
+		_, _ = conn.Write(termMsg)
+		_ = conn.Close()
 	}
 }
 
+// dropConn discards a connection that failed mid-exchange. It clears c.conn
+// only if it still points at conn, since Close may already have replaced it.
+func (c *PGClient) dropConn(conn net.Conn) {
+	c.connMu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.connMu.Unlock()
+	_ = conn.Close()
+}
+
 // ExecuteQuery sends a SQL string over wire protocol and reads query output frames.
+// The returned result is never nil; on failure its Error field matches the
+// returned error.
 func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
-	if c.conn == nil {
-		if err := c.Connect(); err != nil {
-			return nil, err
+	c.execMu.Lock()
+	defer c.execMu.Unlock()
+
+	res := &QueryResult{
+		ActiveDatabase: c.activeDb,
+	}
+	fail := func(err error) (*QueryResult, error) {
+		res.Error = err
+		return res, err
+	}
+
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		var err error
+		if conn, err = c.connect(); err != nil {
+			return fail(err)
 		}
 	}
 
 	// Set 60-second timeout for query execution
-	_ = c.conn.SetDeadline(time.Now().Add(60 * time.Second))
-	defer func() {
-		if c.conn != nil {
-			_ = c.conn.SetDeadline(time.Time{})
-		}
-	}()
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
 	startTime := time.Now()
 
@@ -194,36 +246,19 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 	qBuf.WriteString(sql)
 	qBuf.WriteByte(0)
 
-	if _, err := c.conn.Write(qBuf.Bytes()); err != nil {
-		c.Close()
-		return nil, fmt.Errorf("network write error: %w", err)
-	}
-
-	res := &QueryResult{
-		ActiveDatabase: c.activeDb,
+	if _, err := conn.Write(qBuf.Bytes()); err != nil {
+		c.dropConn(conn)
+		return fail(fmt.Errorf("network write error: %w", err))
 	}
 
 	for {
-		var typeByte [1]byte
-		if _, err := io.ReadFull(c.conn, typeByte[:]); err != nil {
-			c.Close()
-			res.Error = fmt.Errorf("network connection lost: %w", err)
-			return res, res.Error
-		}
-		pLen, err := c.readInt32()
+		msgType, pData, err := readFrame(conn)
 		if err != nil {
-			c.Close()
-			res.Error = err
-			return res, res.Error
-		}
-		pData := make([]byte, pLen-4)
-		if _, err := io.ReadFull(c.conn, pData); err != nil {
-			c.Close()
-			res.Error = err
-			return res, res.Error
+			c.dropConn(conn)
+			return fail(fmt.Errorf("network connection lost: %w", err))
 		}
 
-		switch typeByte[0] {
+		switch msgType {
 		case MsgRowDescription:
 			// The frame was read in full, so a bad payload is reported and the
 			// stream keeps going until ReadyForQuery.
@@ -364,12 +399,23 @@ func (c *PGClient) parseErrorResponse(pData []byte) string {
 	return strings.Join(parts, " ")
 }
 
-func (c *PGClient) readInt32() (int32, error) {
-	var buf [4]byte
-	if _, err := io.ReadFull(c.conn, buf[:]); err != nil {
-		return 0, err
+// readFrame reads one backend message: a type byte, then an int32 length that
+// counts itself, then the payload. Lengths below 4 or above maxFrameSize are
+// rejected before anything is allocated.
+func readFrame(r io.Reader) (msgType byte, payload []byte, err error) {
+	var hdr [5]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
 	}
-	return int32(binary.BigEndian.Uint32(buf[:])), nil
+	n := int64(int32(binary.BigEndian.Uint32(hdr[1:])))
+	if n < 4 || n-4 > maxFrameSize {
+		return 0, nil, fmt.Errorf("invalid length %d for message %q", n, hdr[0])
+	}
+	payload = make([]byte, n-4)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	return hdr[0], payload, nil
 }
 
 func readCString(r io.Reader) (string, error) {

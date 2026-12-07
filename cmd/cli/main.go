@@ -77,7 +77,7 @@ func main() {
 	client := NewPGClient(host, port, user, database)
 	if err := client.Connect(); err != nil {
 		fmt.Printf("\x1b[31mError connecting to PenguinDB Gateway at %s:%d\x1b[0m\n", host, port)
-		fmt.Printf("Details: %v\n\n", err)
+		fmt.Printf("Details: %s\n\n", sanitizeText(err.Error()))
 		fmt.Println("Please ensure the PenguinDB SQL Gateway daemon is running:")
 		fmt.Println("  go run ./cmd/gateway/main.go")
 		os.Exit(1)

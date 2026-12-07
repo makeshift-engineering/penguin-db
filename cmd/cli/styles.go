@@ -5,9 +5,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Lipgloss Theme Palette (Professional, non-emoji, #92E3A9 anchored)
@@ -186,8 +188,8 @@ func RenderBanner(host string, port int, db string, availWidth int) string {
 		top = sb.String()
 	}
 
-	contentWidth := availWidth - 8
-	if contentWidth < 20 {
+	contentWidth := panelContentWidth(availWidth, 0)
+	if contentWidth == 0 {
 		contentWidth = bannerArtWidth
 	}
 	wrapStyle := lipgloss.NewStyle().Width(contentWidth)
@@ -236,8 +238,10 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 		return FormatErrorBox(res.Error.Error(), availWidth)
 	}
 
+	// Everything below comes from the server, so it is sanitized before it
+	// reaches the terminal.
+	tag := sanitizeLine(res.CommandTag)
 	if len(res.Columns) == 0 {
-		tag := res.CommandTag
 		if tag == "" {
 			tag = "OK"
 		}
@@ -245,7 +249,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 			StyleStatusTag.Render("✓ "+tag),
 			lipgloss.NewStyle().Foreground(ColorTextDim).Render("|"),
 			StyleTiming.Render(fmt.Sprintf("⏱ %v", res.ExecutionTime)),
-			lipgloss.NewStyle().Foreground(ColorPrimary).Render(fmt.Sprintf("[db: %s]", res.ActiveDatabase)),
+			lipgloss.NewStyle().Foreground(ColorPrimary).Render(fmt.Sprintf("[db: %s]", sanitizeLine(res.ActiveDatabase))),
 		)
 		return StyleSuccessBox.Render(stats)
 	}
@@ -254,7 +258,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	headers := make([]string, 0, len(res.Columns)+1)
 	headers = append(headers, "#")
 	for _, col := range res.Columns {
-		headers = append(headers, col.Name)
+		headers = append(headers, sanitizeLine(col.Name))
 	}
 	numCols := len(headers)
 
@@ -262,7 +266,9 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	for i, row := range res.Rows {
 		newRow := make([]string, 0, numCols)
 		newRow = append(newRow, strconv.Itoa(i+1))
-		newRow = append(newRow, row...)
+		for _, v := range row {
+			newRow = append(newRow, sanitizeLine(v))
+		}
 		data = append(data, newRow)
 	}
 
@@ -336,7 +342,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 		StyleStatusTag.Render(fmt.Sprintf("✓ %d row(s)", len(res.Rows))),
 		lipgloss.NewStyle().Foreground(ColorTextDim).Render("|"),
 		StyleTiming.Render(fmt.Sprintf("⏱ %v", res.ExecutionTime)),
-		lipgloss.NewStyle().Foreground(ColorPrimary).Render(res.CommandTag),
+		lipgloss.NewStyle().Foreground(ColorPrimary).Render(tag),
 	)
 	if wasTruncated {
 		footer += "  " + StyleMuted.Render("(columns truncated — widen terminal for full view)")
@@ -348,8 +354,8 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 
 // computeColumnWidths returns a per-column render width. If availWidth <= 0, columns
 // are sized to their natural content width (capped at maxColWidth). Otherwise widths
-// are scaled down proportionally so the table fits within availWidth, never shrinking
-// below minColWidth. The second return value reports whether any shrinking occurred.
+// are scaled down so the table fits within availWidth; see shrinkWidths. The second
+// return value reports whether any shrinking occurred.
 func computeColumnWidths(headers []string, data [][]string, availWidth, numCols int) ([]int, bool) {
 	natural := make([]int, numCols)
 	for c := 0; c < numCols; c++ {
@@ -382,19 +388,44 @@ func computeColumnWidths(headers []string, data [][]string, availWidth, numCols 
 	// Reserve space for borders (numCols+1 verticals) and cell padding (2 per column).
 	overhead := (numCols + 1) + (numCols * 2)
 	budget := availWidth - overhead
-	if total <= budget || budget <= numCols*minColWidth {
+	if total <= budget {
 		return natural, false
 	}
+	return shrinkWidths(natural, total, budget), true
+}
 
-	scaled := make([]int, numCols)
-	for c, w := range natural {
-		nw := int(float64(w) / float64(total) * float64(budget))
-		if nw < minColWidth {
-			nw = minColWidth
+// shrinkWidths scales natural widths (each at least minColWidth, summing to
+// total > budget) so they sum to at most budget. Each column keeps minColWidth
+// when the budget allows it, and the rest of the budget is shared in proportion
+// to how far each column's natural width exceeds that floor. Below that, the
+// budget is split evenly with a floor of 1 column each, the narrowest a cell
+// can render, so only a budget smaller than the column count can overflow.
+func shrinkWidths(natural []int, total, budget int) []int {
+	n := len(natural)
+	out := make([]int, n)
+	if budget < n*minColWidth {
+		even := max(budget/n, 1)
+		for c := range out {
+			out[c] = even
 		}
-		scaled[c] = nw
+		return out
 	}
-	return scaled, true
+
+	spare := budget - n*minColWidth
+	excess := total - n*minColWidth // greater than spare, since total > budget
+	used := 0
+	for c, w := range natural {
+		out[c] = minColWidth + (w-minColWidth)*spare/excess
+		used += out[c]
+	}
+	// Integer division rounds down; hand the leftover columns back one at a time.
+	for c := 0; c < n && used < budget; c++ {
+		if out[c] < natural[c] {
+			out[c]++
+			used++
+		}
+	}
+	return out
 }
 
 // isNumericColumn reports whether every non-null value in a column looks numeric,
@@ -417,7 +448,8 @@ func isNumericColumn(data [][]string, col int) bool {
 	return seenValue
 }
 
-// truncateCell shortens a cell's text to fit width, appending an ellipsis when cut.
+// truncateCell shortens a cell's text to fit width display columns, appending an
+// ellipsis when cut. Wide characters such as CJK count as two columns.
 func truncateCell(s string, width int) string {
 	if lipgloss.Width(s) <= width {
 		return s
@@ -425,22 +457,62 @@ func truncateCell(s string, width int) string {
 	if width <= 1 {
 		return "…"
 	}
-	r := []rune(s)
-	if len(r) <= width-1 {
-		return s
+	return ansi.Truncate(s, width, "…")
+}
+
+// sanitizeText strips terminal escape sequences and control characters from
+// untrusted text (server errors, column names, cell values) so it cannot move
+// the cursor, recolor output or retitle the terminal. Newline and tab survive.
+func sanitizeText(s string) string {
+	s = ansi.Strip(s)
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// sanitizeLine is sanitizeText for single-line slots such as table cells,
+// where a newline or tab would break the row layout; both become a space.
+func sanitizeLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, sanitizeText(s))
+}
+
+// panelOverhead is the horizontal space a rounded border with Padding(1, 2)
+// takes up (6 columns), plus 2 columns of slack at the terminal edge.
+const panelOverhead = 8
+
+// panelContentWidth returns the width available for content inside a bordered
+// panel on a terminal availWidth columns wide, after reserving columns for a
+// fixed-width prefix. It returns 0 when the terminal width is unknown
+// (availWidth <= 0), meaning render at natural width, and at least 1 otherwise.
+// Every panel formatter sizes its content with this so they behave the same
+// on narrow terminals.
+func panelContentWidth(availWidth, reserved int) int {
+	if availWidth <= 0 {
+		return 0
 	}
-	return string(r[:width-1]) + "…"
+	return max(availWidth-panelOverhead-reserved, 1)
 }
 
 // FormatErrorBox renders an error diagnostic panel, wrapped to fit the terminal width.
 func FormatErrorBox(errText string, availWidth int) string {
 	msg := lipgloss.NewStyle().Foreground(ColorError)
-	if availWidth > 10 {
-		msg = msg.Width(availWidth - 8)
+	if w := panelContentWidth(availWidth, 0); w > 0 {
+		msg = msg.Width(w)
 	}
 	content := fmt.Sprintf("%s\n\n%s",
 		StyleErrorTitle.Render("ERROR DIAGNOSTIC"),
-		msg.Render(errText),
+		msg.Render(sanitizeText(errText)),
 	)
 	return StyleErrorBox.Render(content)
 }
@@ -450,13 +522,13 @@ func FormatErrorBox(errText string, availWidth int) string {
 // overflow the terminal.
 func FormatConfirmBox(sql, reason string, availWidth int) string {
 	sqlStyle := lipgloss.NewStyle().Foreground(ColorText)
-	if availWidth > 10 {
-		sqlStyle = sqlStyle.Width(availWidth - 8)
+	if w := panelContentWidth(availWidth, 0); w > 0 {
+		sqlStyle = sqlStyle.Width(w)
 	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s\n\n%s",
 		StyleWarningText.Render("CONFIRMATION REQUIRED"),
 		StyleMuted.Render(reason),
-		sqlStyle.Render(sql),
+		sqlStyle.Render(sanitizeText(sql)),
 		StyleHelpDesc.Render("[y] run it    [n / esc] cancel"),
 	)
 	return StyleWarningBox.Render(content)
@@ -477,16 +549,18 @@ func FormatHistory(history []string, availWidth int) string {
 		return StyleMuted.Render("No statements executed yet this session.")
 	}
 
+	// historyIndexWidth reserves room for the "[NN] " prefix plus one column of slack.
+	const historyIndexWidth = 6
 	entryStyle := lipgloss.NewStyle().Foreground(ColorText)
-	if availWidth > 14 {
-		entryStyle = entryStyle.Width(availWidth - 14)
+	if w := panelContentWidth(availWidth, historyIndexWidth); w > 0 {
+		entryStyle = entryStyle.Width(w)
 	}
 
 	var sb strings.Builder
 	sb.WriteString(StyleTitle.Render("QUERY HISTORY") + "\n\n")
 	for i, h := range history {
 		idx := StyleHelpKey.Render(fmt.Sprintf("[%2d]", i+1))
-		sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, idx+" ", entryStyle.Render(h)) + "\n")
+		sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, idx+" ", entryStyle.Render(sanitizeText(h))) + "\n")
 	}
 
 	return lipgloss.NewStyle().
@@ -519,19 +593,42 @@ func FormatHelpPanel(availWidth int) string {
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
 	}
 
-	const cmdColWidth = 40
+	// The command column is up to 40 wide and gives way so descriptions keep at
+	// least 20 columns. When the command column would drop below 16, each
+	// description goes on its own indented line under its command instead.
+	const (
+		maxCmdColWidth = 40
+		minCmdColWidth = 16
+		minDescWidth   = 20
+		stackedIndent  = 2
+	)
+	keyStyle := StyleHelpKey.Width(maxCmdColWidth)
 	descStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
-	if descWidth := availWidth - cmdColWidth - 8; descWidth > 10 {
-		descStyle = descStyle.Width(descWidth)
+	stacked := false
+	if content := panelContentWidth(availWidth, 0); content > 0 {
+		title = StyleTitle.Width(content).Render("PENGUINDB SQL COMMAND CHEAT SHEET")
+		cmdWidth := min(maxCmdColWidth, content-minDescWidth)
+		if cmdWidth < minCmdColWidth {
+			stacked = true
+			keyStyle = StyleHelpKey.Width(content)
+			descStyle = descStyle.Width(content).PaddingLeft(stackedIndent)
+		} else {
+			keyStyle = StyleHelpKey.Width(cmdWidth)
+			descStyle = descStyle.Width(content - cmdWidth)
+		}
 	}
 
 	var sb strings.Builder
 	sb.WriteString(title + "\n\n")
 
 	for _, c := range commands {
-		key := StyleHelpKey.Width(cmdColWidth).Render(c.cmd)
+		key := keyStyle.Render(c.cmd)
 		desc := descStyle.Render(c.desc)
-		sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, key, desc) + "\n")
+		if stacked {
+			sb.WriteString(key + "\n" + desc + "\n")
+		} else {
+			sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, key, desc) + "\n")
+		}
 	}
 
 	return lipgloss.NewStyle().
