@@ -21,12 +21,25 @@ type row struct {
 // evalExpr evaluates a resolved expression against a concrete row,
 // returning the result as a Go any value. NULL is represented as nil.
 func evalExpr(expr planner.ResolvedExpr, r row) (any, error) {
+	val, err := evalExprInternal(expr, r)
+	if err != nil {
+		if expr != nil {
+			return nil, withSpan(err, expr.Span())
+		}
+		return nil, err
+	}
+	return val, nil
+}
+
+func evalExprInternal(expr planner.ResolvedExpr, r row) (any, error) {
 	switch e := expr.(type) {
 	case *planner.ResolvedIntLiteral:
 		return e.Value, nil
 	case *planner.ResolvedFloatLiteral:
 		return e.Value, nil
 	case *planner.ResolvedStringLiteral:
+		return e.Value, nil
+	case *planner.ResolvedTimestampLiteral:
 		return e.Value, nil
 	case *planner.ResolvedBoolLiteral:
 		return e.Value, nil
@@ -169,7 +182,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 		}
 		result, err := computeDecimalArithmetic(e.Op, lr, rr)
 		if err != nil {
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceRatResult(result, e.ResolvedType())
 	}
@@ -178,7 +191,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 		ri, _ := toInt64(right)
 		result, err := computeIntegerArithmetic(e.Op, li, ri)
 		if err != nil {
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceIntegerResult(result, e.ResolvedType())
 	}
@@ -194,7 +207,7 @@ func evalBinaryExpr(e *planner.ResolvedBinaryExpr, r row) (any, error) {
 
 	result, err := computeBinaryArithmetic(e.Op, lf, rf)
 	if err != nil {
-		return nil, err
+		return nil, spanDivByZero(err, e.Right)
 	}
 
 	return coerceResultByKind(result, e.ResolvedType())
@@ -242,39 +255,73 @@ type condResult struct {
 	unknown bool
 }
 
+type exprEvalFunc func(planner.ResolvedExpr) (any, error)
+
 // evalCond converts SQL UNKNOWN to false at the WHERE boundary.
 func evalCond(cond planner.ResolvedCond, r row) (bool, error) {
-	result, err := evalCondValue(cond, r)
+	return evalCondWith(cond, func(e planner.ResolvedExpr) (any, error) {
+		return evalExpr(e, r)
+	})
+}
+
+// evalAggregateCond evaluates a HAVING condition in aggregate group context.
+func evalAggregateCond(cond planner.ResolvedCond, groupRows []row) (bool, error) {
+	return evalCondWith(cond, func(e planner.ResolvedExpr) (any, error) {
+		return evalAggregateExpr(e, groupRows)
+	})
+}
+
+// evalCondWith is evalCondValueWith with UNKNOWN turned into false. The
+// error already carries a span from evalCondValueWith.
+func evalCondWith(cond planner.ResolvedCond, evalFn exprEvalFunc) (bool, error) {
+	result, err := evalCondValueWith(cond, evalFn)
 	if err != nil {
 		return false, err
 	}
 	return result.value && !result.unknown, nil
 }
 
-// evalCondValue evaluates a condition while preserving SQL UNKNOWN.
+// evalCondValue evaluates a condition against a row while preserving SQL UNKNOWN.
 func evalCondValue(cond planner.ResolvedCond, r row) (condResult, error) {
+	return evalCondValueWith(cond, func(e planner.ResolvedExpr) (any, error) {
+		return evalExpr(e, r)
+	})
+}
+
+func evalCondValueWith(cond planner.ResolvedCond, evalFn exprEvalFunc) (condResult, error) {
+	res, err := evalCondValueInternalWith(cond, evalFn)
+	if err != nil {
+		if cond != nil {
+			return condResult{}, withSpan(err, cond.Span())
+		}
+		return condResult{}, err
+	}
+	return res, nil
+}
+
+func evalCondValueInternalWith(cond planner.ResolvedCond, evalFn exprEvalFunc) (condResult, error) {
 	switch c := cond.(type) {
 	case *planner.ResolvedComparison:
-		return evalComparisonValue(c, r)
+		return evalComparisonValueWith(c, evalFn)
 	case *planner.ResolvedBinaryCond:
-		return evalBinaryCondValue(c, r)
+		return evalBinaryCondValueWith(c, evalFn)
 	case *planner.ResolvedNotCond:
-		result, err := evalCondValue(c.Operand, r)
+		result, err := evalCondValueWith(c.Operand, evalFn)
 		if err != nil || result.unknown {
 			return result, err
 		}
 		return condResult{value: !result.value}, nil
 	case *planner.ResolvedLike:
-		return evalLikeValue(c, r)
+		return evalLikeValueWith(c, evalFn)
 	case *planner.ResolvedIsNull:
-		value, err := evalIsNull(c, r)
+		value, err := evalIsNullWith(c, evalFn)
 		return condResult{value: value}, err
 	case *planner.ResolvedIn:
-		return evalInValue(c, r)
+		return evalInValueWith(c, evalFn)
 	case *planner.ResolvedBetween:
-		return evalBetweenValue(c, r)
+		return evalBetweenValueWith(c, evalFn)
 	case *planner.ResolvedExprCond:
-		value, err := evalExpr(c.Expr, r)
+		value, err := evalFn(c.Expr)
 		if err != nil {
 			return condResult{}, err
 		}
@@ -291,13 +338,13 @@ func evalCondValue(cond planner.ResolvedCond, r row) (condResult, error) {
 	}
 }
 
-// evalComparisonValue evaluates a comparison and preserves NULL as UNKNOWN.
-func evalComparisonValue(c *planner.ResolvedComparison, r row) (condResult, error) {
-	left, err := evalExpr(c.Left, r)
+// evalComparisonValueWith evaluates a comparison and preserves NULL as UNKNOWN.
+func evalComparisonValueWith(c *planner.ResolvedComparison, evalFn exprEvalFunc) (condResult, error) {
+	left, err := evalFn(c.Left)
 	if err != nil {
 		return condResult{}, err
 	}
-	right, err := evalExpr(c.Right, r)
+	right, err := evalFn(c.Right)
 	if err != nil {
 		return condResult{}, err
 	}
@@ -326,13 +373,13 @@ func evalComparisonValue(c *planner.ResolvedComparison, r row) (condResult, erro
 	}
 }
 
-// evalBinaryCondValue evaluates AND and OR using SQL three-valued logic.
-func evalBinaryCondValue(c *planner.ResolvedBinaryCond, r row) (condResult, error) {
-	left, err := evalCondValue(c.Left, r)
+// evalBinaryCondValueWith evaluates AND and OR using SQL three-valued logic.
+func evalBinaryCondValueWith(c *planner.ResolvedBinaryCond, evalFn exprEvalFunc) (condResult, error) {
+	left, err := evalCondValueWith(c.Left, evalFn)
 	if err != nil {
 		return condResult{}, err
 	}
-	right, err := evalCondValue(c.Right, r)
+	right, err := evalCondValueWith(c.Right, evalFn)
 	if err != nil {
 		return condResult{}, err
 	}
@@ -358,13 +405,13 @@ func evalBinaryCondValue(c *planner.ResolvedBinaryCond, r row) (condResult, erro
 	}
 }
 
-// evalLikeValue evaluates a LIKE predicate and preserves NULL as UNKNOWN.
-func evalLikeValue(c *planner.ResolvedLike, r row) (condResult, error) {
-	leftVal, err := evalExpr(c.Left, r)
+// evalLikeValueWith evaluates a LIKE predicate and preserves NULL as UNKNOWN.
+func evalLikeValueWith(c *planner.ResolvedLike, evalFn exprEvalFunc) (condResult, error) {
+	leftVal, err := evalFn(c.Left)
 	if err != nil {
 		return condResult{}, err
 	}
-	patternVal, err := evalExpr(c.Pattern, r)
+	patternVal, err := evalFn(c.Pattern)
 	if err != nil {
 		return condResult{}, err
 	}
@@ -421,9 +468,16 @@ func matchLike(str, pattern string) bool {
 	return pIdx == len(p)
 }
 
-// evalIsNull evaluates an IS [NOT] NULL predicate.
+// evalIsNull evaluates an IS [NOT] NULL predicate against a row.
 func evalIsNull(c *planner.ResolvedIsNull, r row) (bool, error) {
-	val, err := evalExpr(c.Expr, r)
+	return evalIsNullWith(c, func(e planner.ResolvedExpr) (any, error) {
+		return evalExpr(e, r)
+	})
+}
+
+// evalIsNullWith evaluates an IS [NOT] NULL predicate.
+func evalIsNullWith(c *planner.ResolvedIsNull, evalFn exprEvalFunc) (bool, error) {
+	val, err := evalFn(c.Expr)
 	if err != nil {
 		return false, err
 	}
@@ -434,9 +488,9 @@ func evalIsNull(c *planner.ResolvedIsNull, r row) (bool, error) {
 	return isNull, nil
 }
 
-// evalInValue evaluates an IN predicate and preserves NULL as UNKNOWN.
-func evalInValue(c *planner.ResolvedIn, r row) (condResult, error) {
-	left, err := evalExpr(c.Expr, r)
+// evalInValueWith evaluates an IN predicate and preserves NULL as UNKNOWN.
+func evalInValueWith(c *planner.ResolvedIn, evalFn exprEvalFunc) (condResult, error) {
+	left, err := evalFn(c.Expr)
 	if err != nil {
 		return condResult{}, err
 	}
@@ -446,7 +500,7 @@ func evalInValue(c *planner.ResolvedIn, r row) (condResult, error) {
 	found := false
 	hasNull := false
 	for _, vExpr := range c.Values {
-		right, err := evalExpr(vExpr, r)
+		right, err := evalFn(vExpr)
 		if err != nil {
 			return condResult{}, err
 		}
@@ -472,17 +526,17 @@ func evalInValue(c *planner.ResolvedIn, r row) (condResult, error) {
 	return condResult{value: found}, nil
 }
 
-// evalBetweenValue evaluates a BETWEEN predicate and preserves NULL as UNKNOWN.
-func evalBetweenValue(c *planner.ResolvedBetween, r row) (condResult, error) {
-	val, err := evalExpr(c.Expr, r)
+// evalBetweenValueWith evaluates a BETWEEN predicate and preserves NULL as UNKNOWN.
+func evalBetweenValueWith(c *planner.ResolvedBetween, evalFn exprEvalFunc) (condResult, error) {
+	val, err := evalFn(c.Expr)
 	if err != nil {
 		return condResult{}, err
 	}
-	low, err := evalExpr(c.Low, r)
+	low, err := evalFn(c.Low)
 	if err != nil {
 		return condResult{}, err
 	}
-	high, err := evalExpr(c.High, r)
+	high, err := evalFn(c.High)
 	if err != nil {
 		return condResult{}, err
 	}

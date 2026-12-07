@@ -76,12 +76,12 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 	rt := node.Table
 	prefix, err := encoding.EncodeScanPrefix(rt.Database, rt.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", rt.Database, rt.Table)
 	}
 
 	iter, err := e.kv.Scan(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 	defer iter.Close()
 
@@ -97,18 +97,18 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 
 		encoded, err := codec.Decode(value)
 		if err != nil {
-			return nil, fmt.Errorf("executor: decoding row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "decoding row from %q.%q", rt.Database, rt.Table)
 		}
 
 		vals, err := decodeRowToAny(encoded, activeCount, indexMap)
 		if err != nil {
-			return nil, fmt.Errorf("executor: converting row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "converting row from %q.%q", rt.Database, rt.Table)
 		}
 
 		rows = append(rows, row{values: vals})
 	}
 	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 
 	return rows, nil
@@ -147,7 +147,7 @@ func (e *Executor) execProject(ctx context.Context, node *planner.ProjectNode) (
 		for i, item := range node.Items {
 			v, err := evalExpr(item.Expr, r)
 			if err != nil {
-				return nil, fmt.Errorf("executor: evaluating projection item %d: %w", i, err)
+				return nil, withSpan(wrapOp(err, "evaluating projection item %d", i), item.Expr.Span())
 			}
 			vals[i] = v
 		}
@@ -232,9 +232,18 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 		groups = append(groups, group{rows: nil})
 	}
 
-	// Evaluate aggregates for each group.
+	// Evaluate aggregates (and HAVING, if present) for each group.
 	var result []row
 	for _, g := range groups {
+		if node.Having != nil {
+			match, err := evalAggregateCond(node.Having, g.rows)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
 		vals := make([]any, len(node.Aggregates))
 		for i, agg := range node.Aggregates {
 			v, err := evalAggregateExpr(agg.Expr, g.rows)
@@ -254,6 +263,17 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 // reference or a literal), it evaluates against the first row of the
 // group.
 func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) {
+	val, err := evalAggregateExprInternal(expr, groupRows)
+	if err != nil {
+		if expr != nil {
+			return nil, withSpan(err, expr.Span())
+		}
+		return nil, err
+	}
+	return val, nil
+}
+
+func evalAggregateExprInternal(expr planner.ResolvedExpr, groupRows []row) (any, error) {
 	switch e := expr.(type) {
 	case *planner.ResolvedFunctionCall:
 		return evalAggregateFunc(e, groupRows)
@@ -281,7 +301,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 			}
 			result, err := computeDecimalArithmetic(e.Op, lr, rr)
 			if err != nil {
-				return nil, err
+				return nil, spanDivByZero(err, e.Right)
 			}
 			return coerceRatResult(result, e.ResolvedType())
 		}
@@ -290,7 +310,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 			ri, _ := toInt64(right)
 			result, err := computeIntegerArithmetic(e.Op, li, ri)
 			if err != nil {
-				return nil, err
+				return nil, spanDivByZero(err, e.Right)
 			}
 			return coerceIntegerResult(result, e.ResolvedType())
 		}
@@ -304,7 +324,7 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 		}
 		result, err := computeBinaryArithmetic(e.Op, lf, rf)
 		if err != nil {
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
 		return coerceResultByKind(result, e.ResolvedType())
 	case *planner.ResolvedUnaryExpr:
@@ -632,7 +652,7 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			cmp, err := compareValues(vi, vj)
 			if err != nil {
-				sortErr = err
+				sortErr = withSpan(err, item.Expr.Span())
 				return false
 			}
 			if cmp == 0 {
@@ -643,6 +663,8 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			return cmp < 0
 		}
+		// Rows that tie on every key keep their input order (the sort is
+		// stable). SQL leaves that order unspecified.
 		return false
 	})
 	if sortErr != nil {

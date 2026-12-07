@@ -3,6 +3,7 @@ package planner
 import (
 	"testing"
 
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/utils"
 )
@@ -308,12 +309,12 @@ func TestPlanSelect_Having(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planSelect: %v", err)
 	}
-	filter, ok := plan.Root.(*FilterNode)
+	agg, ok := plan.Root.(*AggregateNode)
 	if !ok {
-		t.Fatalf("expected *FilterNode wrapping the aggregate, got %T", plan.Root)
+		t.Fatalf("expected *AggregateNode, got %T", plan.Root)
 	}
-	if _, ok := filter.Input.(*AggregateNode); !ok {
-		t.Errorf("expected *AggregateNode under HAVING's filter, got %T", filter.Input)
+	if agg.Having == nil {
+		t.Errorf("expected non-nil Having on *AggregateNode")
 	}
 }
 
@@ -363,8 +364,12 @@ func TestPlanSelect_OrderByColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planSelect: %v", err)
 	}
-	if _, ok := plan.Root.(*SortNode); !ok {
-		t.Errorf("expected *SortNode, got %T", plan.Root)
+	proj, ok := plan.Root.(*ProjectNode)
+	if !ok {
+		t.Fatalf("expected root *ProjectNode, got %T", plan.Root)
+	}
+	if _, ok := proj.Input.(*SortNode); !ok {
+		t.Errorf("expected *SortNode under ProjectNode, got %T", proj.Input)
 	}
 }
 
@@ -392,7 +397,14 @@ func TestPlanSelect_OrderByOrdinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planSelect: %v", err)
 	}
-	sort := plan.Root.(*SortNode)
+	proj, ok := plan.Root.(*ProjectNode)
+	if !ok {
+		t.Fatalf("expected root *ProjectNode, got %T", plan.Root)
+	}
+	sort, ok := proj.Input.(*SortNode)
+	if !ok {
+		t.Fatalf("expected *SortNode under ProjectNode, got %T", proj.Input)
+	}
 	if sort.Items[0].Expr.ResolvedType() != ast.TypeVarchar {
 		t.Errorf("expected ORDER BY 2 to resolve to the name column, got type %v", sort.Items[0].Expr.ResolvedType())
 	}
@@ -429,7 +441,7 @@ func TestPlanSelect_Limit(t *testing.T) {
 	}
 }
 
-// --- pipeline ordering: LIMIT wraps ORDER BY wraps DISTINCT wraps SELECT list --
+// --- pipeline ordering: LIMIT wraps DISTINCT wraps ProjectNode wraps ORDER BY --
 
 func TestPlanSelect_FullPipelineOrdering(t *testing.T) {
 	pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
@@ -448,16 +460,16 @@ func TestPlanSelect_FullPipelineOrdering(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected root *LimitNode, got %T", plan.Root)
 	}
-	sort, ok := limit.Input.(*SortNode)
+	distinct, ok := limit.Input.(*DistinctNode)
 	if !ok {
-		t.Fatalf("expected *SortNode under LIMIT, got %T", limit.Input)
+		t.Fatalf("expected *DistinctNode under LIMIT, got %T", limit.Input)
 	}
-	distinct, ok := sort.Input.(*DistinctNode)
+	proj, ok := distinct.Input.(*ProjectNode)
 	if !ok {
-		t.Fatalf("expected *DistinctNode under ORDER BY, got %T", sort.Input)
-	}
-	if _, ok := distinct.Input.(*ProjectNode); !ok {
 		t.Fatalf("expected *ProjectNode under DISTINCT, got %T", distinct.Input)
+	}
+	if _, ok := proj.Input.(*SortNode); !ok {
+		t.Fatalf("expected *SortNode under ProjectNode, got %T", proj.Input)
 	}
 }
 
@@ -507,5 +519,170 @@ func TestPlanSelect_OrderByAlias_InAggregate_Succeeds(t *testing.T) {
 	_, err := pc.planSelect(stmt)
 	if err != nil {
 		t.Fatalf("expected ORDER BY alias to succeed in aggregate query, got %v", err)
+	}
+}
+
+func TestPlanSelect_DistinctOrderBy(t *testing.T) {
+	countStar := func() ast.Expression { return &ast.FunctionCall{Name: "COUNT", Star: true} }
+	orderBy := func(e ast.Expression) *ast.OrderByClause {
+		return &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: e, Direction: ast.OrderDesc}}}
+	}
+	groupByUser := func() *ast.GroupByClause {
+		return &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}}
+	}
+	tests := []struct {
+		name    string
+		stmt    *ast.SelectStmt
+		wantErr bool
+	}{
+		{
+			// SELECT DISTINCT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+			name: "hidden aggregate key is rejected",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				GroupBy: groupByUser(),
+				OrderBy: orderBy(countStar()),
+			},
+			wantErr: true,
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY o.id DESC
+			name: "hidden column key is rejected",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(qualifiedIdent("o", "id")),
+			},
+			wantErr: true,
+		},
+		{
+			// SELECT DISTINCT o.user_id, COUNT(*) FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+			name: "aggregate key in the select list is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), ""), exprCol(countStar(), "")},
+				GroupBy: groupByUser(),
+				OrderBy: orderBy(countStar()),
+			},
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY o.user_id DESC
+			name: "column key in the select list is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(qualifiedIdent("o", "user_id")),
+			},
+		},
+		{
+			// SELECT DISTINCT o.user_id FROM orders o ORDER BY 1 DESC
+			name: "ordinal is allowed",
+			stmt: &ast.SelectStmt{
+				Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+				OrderBy: orderBy(intLit("1")),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
+			tc.stmt.Distinct = true
+			tc.stmt.From = []*ast.TableRef{tableRef(primary(ident("orders"), "o"))}
+			plan, err := pc.planSelect(tc.stmt)
+			if tc.wantErr {
+				if err == nil || len(pc.diag) == 0 || pc.diag[len(pc.diag)-1].Code != CodeOrderByNotInDistinct {
+					t.Fatalf("expected CodeOrderByNotInDistinct, got err=%v diag=%+v", err, pc.diag)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("planSelect: %v", err)
+			}
+			if _, ok := plan.Root.(*DistinctNode); !ok {
+				t.Fatalf("expected *DistinctNode at root, got %T", plan.Root)
+			}
+			if len(plan.Columns) != len(tc.stmt.Columns) {
+				t.Errorf("expected %d output columns, got %d", len(tc.stmt.Columns), len(plan.Columns))
+			}
+		})
+	}
+}
+
+func TestPlanSelect_TrimsHiddenAggregateOrderBy(t *testing.T) {
+	// SELECT o.user_id FROM orders o GROUP BY o.user_id ORDER BY COUNT(*) DESC
+	pc := newPlanContext(testCatalog(), Session{ActiveDatabase: "shop"}, nil)
+	stmt := &ast.SelectStmt{
+		Columns: []*ast.SelectColumn{exprCol(qualifiedIdent("o", "user_id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("orders"), "o"))},
+		GroupBy: &ast.GroupByClause{Columns: []*ast.Identifier{qualifiedIdent("o", "user_id")}},
+		OrderBy: &ast.OrderByClause{Items: []*ast.OrderByItem{{Expr: &ast.FunctionCall{Name: "COUNT", Star: true}, Direction: ast.OrderDesc}}},
+	}
+	plan, err := pc.planSelect(stmt)
+	if err != nil {
+		t.Fatalf("planSelect: %v", err)
+	}
+	proj, ok := plan.Root.(*ProjectNode)
+	if !ok {
+		t.Fatalf("expected *ProjectNode trimming the hidden ORDER BY key at root, got %T", plan.Root)
+	}
+	if len(proj.Items) != 1 || len(plan.Columns) != 1 {
+		t.Errorf("expected 1 projected and 1 output column, got %d and %d", len(proj.Items), len(plan.Columns))
+	}
+	sortNode, ok := proj.Input.(*SortNode)
+	if !ok {
+		t.Fatalf("expected *SortNode under the trimming projection, got %T", proj.Input)
+	}
+	agg, ok := sortNode.Input.(*AggregateNode)
+	if !ok {
+		t.Fatalf("expected *AggregateNode under the sort, got %T", sortNode.Input)
+	}
+	if len(agg.Aggregates) != 2 {
+		t.Errorf("expected the visible item plus 1 hidden sort key, got %d aggregates", len(agg.Aggregates))
+	}
+}
+
+func TestPlanSelect_TimestampStringLiteral_ValidatedConversion(t *testing.T) {
+	cat := testCatalog()
+	cat.ApplyCreateTable(&catalog.TableMeta{
+		Database: "shop",
+		Name:     "events",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true, NotNull: true},
+			{Name: "ts", Type: ast.TypeTimestamp},
+		},
+		PrimaryKey: []string{"id"},
+	})
+
+	// Valid timestamp string literal in comparison
+	pc := newPlanContext(cat, Session{ActiveDatabase: "shop"}, nil)
+	stmt := &ast.SelectStmt{
+		Columns: []*ast.SelectColumn{exprCol(ident("id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("events"), ""))},
+		Where: &ast.WhereClause{Cond: &ast.ComparisonPredicate{
+			Left:  ident("ts"),
+			Op:    utils.TOKEN_GTE,
+			Right: strLit("2026-01-02 15:04:05"),
+		}},
+	}
+	plan, err := pc.planSelect(stmt)
+	if err != nil {
+		t.Fatalf("expected valid timestamp comparison to succeed, got %v", err)
+	}
+	filter := plan.Root.(*ProjectNode).Input.(*FilterNode)
+	cmp := filter.Cond.(*ResolvedComparison)
+	if _, ok := cmp.Right.(*ResolvedTimestampLiteral); !ok {
+		t.Errorf("expected Right to be *ResolvedTimestampLiteral, got %T", cmp.Right)
+	}
+
+	// Invalid timestamp string literal should be rejected by planner
+	pcBad := newPlanContext(cat, Session{ActiveDatabase: "shop"}, nil)
+	stmtBad := &ast.SelectStmt{
+		Columns: []*ast.SelectColumn{exprCol(ident("id"), "")},
+		From:    []*ast.TableRef{tableRef(primary(ident("events"), ""))},
+		Where: &ast.WhereClause{Cond: &ast.ComparisonPredicate{
+			Left:  ident("ts"),
+			Op:    utils.TOKEN_EQ,
+			Right: strLit("not-a-timestamp"),
+		}},
+	}
+	if _, err := pcBad.planSelect(stmtBad); err == nil {
+		t.Fatal("expected invalid timestamp string literal to fail planning")
 	}
 }
