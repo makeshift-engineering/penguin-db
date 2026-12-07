@@ -9,7 +9,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -63,33 +63,46 @@ func isDestructive(sql string) (destructive bool, reason string) {
 
 // Model defines the Bubbletea application state machine.
 type Model struct {
-	client      *PGClient
-	textInput   textinput.Model
-	viewport    viewport.Model
-	spinner     spinner.Model
-	history     []string
-	historyIdx  int
-	output      string
-	multiBuffer []string
-	loading     bool
-	host        string
-	port        int
-	activeDb    string
-	width       int
-	height      int
-	lastResult  *QueryResult
+	client     *PGClient
+	input      textarea.Model
+	viewport   viewport.Model
+	spinner    spinner.Model
+	history    []string
+	historyIdx int
+	output     string
+	loading    bool
+	host       string
+	port       int
+	activeDb   string
+	width      int
+	height     int
+	lastResult *QueryResult
 
 	// confirmSQL holds a pending destructive statement awaiting y/n confirmation.
 	confirmSQL  string
 	confirmDesc string
 }
 
+// maxInputRows caps how tall the input box grows. Longer statements scroll
+// inside it.
+const maxInputRows = 8
+
 // NewModel instantiates a new Bubbletea TUI Model.
 func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
-	ti := textinput.New()
-	ti.Placeholder = "Enter SQL statement (ending with ;) or \\h for help..."
-	ti.Focus()
-	ti.CharLimit = 2000
+	ta := textarea.New()
+	ta.Placeholder = "Enter SQL ending with ; (Alt+Enter for a new line) or \\h for help..."
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 64 * 1024
+	ta.MaxWidth = 0
+	ta.DynamicHeight = true
+	ta.MinHeight = 1
+	ta.MaxHeight = maxInputRows
+	// Without this the textarea stops accepting text once a statement reaches
+	// MaxHeight lines. With it, the box stops growing and scrolls instead.
+	ta.MaxContentHeight = 1000
+	ta.KeyMap = inputKeyMap()
+	ta.SetStyles(inputStyles())
+	ta.Focus()
 
 	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(20))
 	vp.SoftWrap = true // wrap long scrollback lines instead of letting them run off-screen
@@ -101,7 +114,7 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 
 	m := &Model{
 		client:     client,
-		textInput:  ti,
+		input:      ta,
 		viewport:   vp,
 		spinner:    sp,
 		history:    make([]string, 0),
@@ -110,10 +123,41 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 		port:       port,
 		activeDb:   activeDb,
 	}
-	m.setPrompt(FormatPrompt(activeDb))
+	m.resetPrompt()
 
 	m.appendOutput(RenderBanner(host, port, activeDb, 0))
 	return m
+}
+
+// inputKeyMap returns the key bindings for the SQL input box. Enter is handled
+// by the model, which runs a finished statement or adds a line, so the box's
+// own newline binding is moved to keys that always add a line.
+func inputKeyMap() textarea.KeyMap {
+	km := textarea.DefaultKeyMap()
+	km.InsertNewline = key.NewBinding(
+		key.WithKeys("alt+enter", "shift+enter", "ctrl+j"),
+		key.WithHelp("alt+enter", "insert newline"),
+	)
+	// These keys scroll the output instead, see outputKeyMap.
+	km.PageUp.SetEnabled(false)
+	km.PageDown.SetEnabled(false)
+	km.SelectLineUp.SetEnabled(false)
+	km.SelectLineDown.SetEnabled(false)
+	return km
+}
+
+// inputStyles drops the textarea's highlighted cursor line and prompt color so
+// the input box looks like a plain prompt. The prompts carry their own colors.
+func inputStyles() textarea.Styles {
+	s := textarea.DefaultDarkStyles()
+	for _, st := range []*textarea.StyleState{&s.Focused, &s.Blurred} {
+		st.CursorLine = lipgloss.NewStyle()
+		st.Prompt = lipgloss.NewStyle()
+		st.Text = lipgloss.NewStyle().Foreground(ColorText)
+		st.Placeholder = StyleMuted
+		st.EndOfBuffer = lipgloss.NewStyle()
+	}
+	return s
 }
 
 // outputKeyMap returns the scroll bindings for the output viewport. Every key
@@ -135,15 +179,18 @@ func outputKeyMap() viewport.KeyMap {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return textinput.Blink
+	return textarea.Blink
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var (
-		tiCmd tea.Cmd
-		vpCmd tea.Cmd
-	)
+	model, cmd := m.update(msg)
+	// The input box grows and shrinks with the statement, so the output gets
+	// whatever height is left after every message.
+	m.syncLayout()
+	return model, cmd
+}
 
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -152,9 +199,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncInputWidth()
 		}
 		m.viewport.SetWidth(msg.Width)
-		if m.height > 4 {
-			m.viewport.SetHeight(msg.Height - 4)
-		}
 		m.viewport.SetContent(m.output)
 
 	case spinner.TickMsg:
@@ -174,7 +218,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				sql := m.confirmSQL
 				m.confirmSQL = ""
 				m.confirmDesc = ""
-				m.setPrompt(FormatPrompt(m.activeDb))
+				m.resetPrompt()
 				m.history = append(m.history, sql)
 				m.appendOutput(FormatConfirmResolved(true))
 				m.loading = true
@@ -182,7 +226,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.confirmSQL = ""
 				m.confirmDesc = ""
-				m.setPrompt(FormatPrompt(m.activeDb))
+				m.resetPrompt()
 				m.appendOutput(FormatConfirmResolved(false))
 				return m, nil
 			}
@@ -190,37 +234,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+c":
-			if len(m.multiBuffer) > 0 {
-				m.multiBuffer = nil
-				m.textInput.SetValue("")
-				m.setPrompt(FormatPrompt(m.activeDb))
-				m.appendOutput("^C")
+			// With text in the box ctrl+c discards it; on an empty box it quits.
+			if m.input.Value() != "" {
+				m.clearInput()
 				return m, nil
 			}
 			m.client.Close()
 			return m, tea.Quit
 
 		case "up":
-			if len(m.history) > 0 {
-				if m.historyIdx == -1 {
-					m.historyIdx = len(m.history) - 1
-				} else if m.historyIdx > 0 {
-					m.historyIdx--
-				}
-				m.textInput.SetValue(m.history[m.historyIdx])
-				m.textInput.SetCursor(len(m.textInput.Value()))
+			// Up moves between the lines of a statement and recalls history
+			// only from the first line.
+			if m.onFirstRow() {
+				m.recallHistory(-1)
+				return m, nil
 			}
 
 		case "down":
-			if m.historyIdx != -1 {
-				if m.historyIdx < len(m.history)-1 {
-					m.historyIdx++
-					m.textInput.SetValue(m.history[m.historyIdx])
-					m.textInput.SetCursor(len(m.textInput.Value()))
-				} else {
-					m.historyIdx = -1
-					m.textInput.SetValue("")
-				}
+			if m.onLastRow() {
+				m.recallHistory(1)
+				return m, nil
 			}
 
 		case "enter":
@@ -229,122 +262,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.loading {
 				return m, nil
 			}
-			val := m.textInput.Value()
-			trimmed := strings.TrimSpace(val)
-
-			if len(m.multiBuffer) == 0 && trimmed == "" {
-				return m, nil
-			}
-
-			// Handle meta-commands when no multi-line buffer is pending
-			if len(m.multiBuffer) == 0 {
-				lower := strings.ToLower(trimmed)
-				switch lower {
-				case "\\q", "exit", "quit":
-					m.client.Close()
-					return m, tea.Quit
-
-				case "\\h", "help":
-					m.appendOutput("\n" + FormatHelpPanel(m.termWidth()))
-					m.textInput.SetValue("")
-					m.historyIdx = -1
-					return m, nil
-
-				case "\\clear", "clear":
-					m.output = ""
-					m.appendOutput(RenderBanner(m.host, m.port, m.activeDb, m.termWidth()))
-					m.textInput.SetValue("")
-					m.historyIdx = -1
-					return m, nil
-
-				case "\\d", "\\dt":
-					val = "SHOW TABLES;"
-					trimmed = val
-
-				case "\\l", "\\databases":
-					val = "SHOW DATABASES;"
-					trimmed = val
-
-				case "\\history":
-					m.appendOutput("\n" + FormatHistory(m.history, m.termWidth()))
-					m.textInput.SetValue("")
-					m.historyIdx = -1
-					return m, nil
-
-				default:
-					switch {
-					case strings.HasPrefix(lower, "\\d "):
-						tbl := strings.TrimSpace(trimmed[len("\\d "):])
-						if tbl != "" {
-							val = fmt.Sprintf("DESCRIBE %s;", tbl)
-							trimmed = val
-						}
-					case strings.HasPrefix(lower, "\\c "):
-						parts := strings.Fields(trimmed)
-						if len(parts) >= 2 {
-							val = fmt.Sprintf("USE %s;", parts[1])
-							trimmed = val
-						}
-					case strings.HasPrefix(lower, "\\export "):
-						filename := strings.TrimSpace(trimmed[len("\\export "):])
-						m.appendOutput(m.exportLastResultCSV(filename))
-						m.textInput.SetValue("")
-						m.historyIdx = -1
-						return m, nil
-					}
-				}
-			} else {
-				// Allow clearing or quitting during multi-line input
-				switch strings.ToLower(trimmed) {
-				case "\\clear":
-					m.multiBuffer = nil
-					m.output = ""
-					m.appendOutput(RenderBanner(m.host, m.port, m.activeDb, m.termWidth()))
-					m.textInput.SetValue("")
-					m.setPrompt(FormatPrompt(m.activeDb))
-					m.historyIdx = -1
-					return m, nil
-				case "\\q", "exit", "quit":
-					m.client.Close()
-					return m, tea.Quit
-				}
-			}
-
-			m.multiBuffer = append(m.multiBuffer, val)
-			m.textInput.SetValue("")
-			m.historyIdx = -1
-
-			// Display input line in viewport with appropriate prompt. The viewport's
-			// SoftWrap handles long statements - no manual wrapping needed here.
-			if len(m.multiBuffer) == 1 {
-				m.appendOutput(fmt.Sprintf("\n%s %s", FormatPrompt(m.activeDb), val))
-			} else {
-				m.appendOutput(fmt.Sprintf("%s %s", FormatContinuationPrompt(m.activeDb), val))
-			}
-
-			fullSQL := strings.TrimSpace(strings.Join(m.multiBuffer, "\n"))
-
-			// Check if complete statement ends with ';'
-			if strings.HasSuffix(fullSQL, ";") {
-				m.multiBuffer = nil
-				m.setPrompt(FormatPrompt(m.activeDb))
-
-				if destructive, reason := isDestructive(fullSQL); destructive {
-					m.confirmSQL = fullSQL
-					m.confirmDesc = reason
-					m.setPrompt(FormatConfirmPrompt())
-					m.appendOutput(FormatConfirmBox(fullSQL, reason, m.termWidth()))
-					return m, nil
-				}
-
-				m.history = append(m.history, fullSQL)
-				m.loading = true
-				return m, tea.Batch(execQueryCmd(m.client, fullSQL), m.spinner.Tick)
-			}
-
-			// Statement incomplete: switch to continuation prompt
-			m.setPrompt(FormatContinuationPrompt(m.activeDb))
-			return m, nil
+			return m.submit()
 		}
 
 	case QueryResultMsg:
@@ -354,16 +272,153 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The client keeps this in step with the server, empty included.
 			if msg.Result.ActiveDatabase != m.activeDb {
 				m.activeDb = msg.Result.ActiveDatabase
-				m.setPrompt(FormatPrompt(m.activeDb))
+				m.resetPrompt()
 			}
 			m.appendOutput(FormatResultTable(msg.Result, m.termWidth()))
 		}
 	}
 
-	m.textInput, tiCmd = m.textInput.Update(msg)
+	var inCmd, vpCmd tea.Cmd
+	m.input, inCmd = m.input.Update(msg)
 	m.viewport, vpCmd = m.viewport.Update(msg)
 
-	return m, tea.Batch(tiCmd, vpCmd)
+	return m, tea.Batch(inCmd, vpCmd)
+}
+
+// submit handles Enter. Meta-commands and statements ending in ';' run. Any
+// other text gets a newline at the cursor so the statement can go on.
+func (m *Model) submit() (tea.Model, tea.Cmd) {
+	sql := strings.TrimSpace(m.input.Value())
+	if sql == "" {
+		m.clearInput()
+		return m, nil
+	}
+
+	lower := strings.ToLower(sql)
+	switch lower {
+	case "\\q", "exit", "quit":
+		m.client.Close()
+		return m, tea.Quit
+
+	case "\\h", "help":
+		m.clearInput()
+		m.appendOutput("\n" + FormatHelpPanel(m.termWidth()))
+		return m, nil
+
+	case "\\clear", "clear":
+		m.clearInput()
+		m.output = ""
+		m.appendOutput(RenderBanner(m.host, m.port, m.activeDb, m.termWidth()))
+		return m, nil
+
+	case "\\history":
+		m.clearInput()
+		m.appendOutput("\n" + FormatHistory(m.history, m.termWidth()))
+		return m, nil
+
+	case "\\export":
+		m.clearInput()
+		m.appendOutput(m.exportLastResultCSV(""))
+		return m, nil
+
+	case "\\d", "\\dt":
+		sql = "SHOW TABLES;"
+
+	case "\\l", "\\databases":
+		sql = "SHOW DATABASES;"
+
+	default:
+		switch {
+		case strings.HasPrefix(lower, "\\d "):
+			sql = fmt.Sprintf("DESCRIBE %s;", strings.TrimSpace(sql[len("\\d "):]))
+		case strings.HasPrefix(lower, "\\c "):
+			sql = fmt.Sprintf("USE %s;", strings.Fields(sql)[1])
+		case strings.HasPrefix(lower, "\\export "):
+			m.clearInput()
+			m.appendOutput(m.exportLastResultCSV(strings.TrimSpace(sql[len("\\export "):])))
+			return m, nil
+		case strings.HasPrefix(sql, "\\"):
+			m.clearInput()
+			m.appendOutput(FormatErrorBox(fmt.Sprintf("unknown command %s (type \\h for help)", sanitizeLine(sql)), m.termWidth()))
+			return m, nil
+		case !strings.HasSuffix(sql, ";"):
+			// Not finished yet: start a new line.
+			m.input.InsertRune('\n')
+			return m, nil
+		}
+	}
+
+	m.clearInput()
+	m.echoStatement(sql)
+
+	if destructive, reason := isDestructive(sql); destructive {
+		m.confirmSQL = sql
+		m.confirmDesc = reason
+		m.setPrompt(FormatConfirmPrompt(), "")
+		m.appendOutput(FormatConfirmBox(sql, reason, m.termWidth()))
+		return m, nil
+	}
+
+	m.history = append(m.history, sql)
+	m.loading = true
+	return m, tea.Batch(execQueryCmd(m.client, sql), m.spinner.Tick)
+}
+
+// echoStatement copies a submitted statement into the output with the same
+// prompts it had in the input box.
+func (m *Model) echoStatement(sql string) {
+	var sb strings.Builder
+	sb.WriteString("\n")
+	for i, line := range strings.Split(sql, "\n") {
+		if i == 0 {
+			sb.WriteString(FormatPrompt(m.activeDb))
+		} else {
+			sb.WriteString("\n");sb.WriteString(FormatContinuationPrompt(m.activeDb))
+		}
+		sb.WriteString(line)
+	}
+	m.appendOutput(sb.String())
+}
+
+// clearInput empties the input box and leaves history browsing.
+func (m *Model) clearInput() {
+	m.input.SetValue("")
+	m.historyIdx = -1
+}
+
+// onFirstRow reports whether the cursor is on the top screen row of the input.
+func (m *Model) onFirstRow() bool {
+	return m.input.Line() == 0 && m.input.LineInfo().RowOffset == 0
+}
+
+// onLastRow reports whether the cursor is on the bottom screen row of the input.
+func (m *Model) onLastRow() bool {
+	info := m.input.LineInfo()
+	return m.input.Line() == m.input.LineCount()-1 && info.RowOffset >= info.Height-1
+}
+
+// recallHistory steps through earlier statements: delta -1 goes back, 1 goes
+// forward, and stepping past the newest one empties the input.
+func (m *Model) recallHistory(delta int) {
+	if len(m.history) == 0 {
+		return
+	}
+	switch {
+	case delta < 0:
+		if m.historyIdx == -1 {
+			m.historyIdx = len(m.history) - 1
+		} else if m.historyIdx > 0 {
+			m.historyIdx--
+		}
+	case m.historyIdx == -1:
+		return
+	case m.historyIdx < len(m.history)-1:
+		m.historyIdx++
+	default:
+		m.clearInput()
+		return
+	}
+	m.input.SetValue(m.history[m.historyIdx])
 }
 
 // statusWidth is the fixed column budget reserved for the status indicator
@@ -380,22 +435,46 @@ func (m *Model) termWidth() int {
 	return m.width
 }
 
-// setPrompt updates the text input's prompt and immediately resyncs the input's
-// width, since the prompt's rendered width (e.g. "penguin (dbname) > ") changes
-// whenever the active database or input mode changes - not just on resize.
-func (m *Model) setPrompt(prompt string) {
-	m.textInput.Prompt = prompt
+// resetPrompt restores the normal SQL prompts for the active database.
+func (m *Model) resetPrompt() {
+	m.setPrompt(FormatPrompt(m.activeDb), FormatContinuationPrompt(m.activeDb))
+}
+
+// setPrompt sets the input's prompts: first for its top row and cont for every
+// row below. The input is resized because the prompt width changes with the
+// active database and input mode.
+func (m *Model) setPrompt(first, cont string) {
+	w := max(lipgloss.Width(first), lipgloss.Width(cont))
+	m.input.SetPromptFunc(w, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return first
+		}
+		return cont
+	})
 	m.syncInputWidth()
 }
 
-// syncInputWidth sizes the text input's editable area so that prompt + input +
-// the reserved status-indicator budget never exceed the terminal width.
+// syncInputWidth sizes the input box, prompt included, so that it and the
+// reserved status-indicator budget never exceed the terminal width.
 func (m *Model) syncInputWidth() {
-	avail := m.termWidth() - lipgloss.Width(m.textInput.Prompt) - statusWidth - 1
-	if avail < 10 {
-		avail = 10
+	m.input.SetWidth(max(m.termWidth()-statusWidth-1, 30))
+}
+
+// syncLayout gives the output viewport the rows the input box leaves free,
+// keeping the output pinned to the bottom if it was there.
+func (m *Model) syncLayout() {
+	if m.height <= 0 {
+		return
 	}
-	m.textInput.SetWidth(avail)
+	h := max(m.height-m.input.Height()-3, 1)
+	if h == m.viewport.Height() {
+		return
+	}
+	atBottom := m.viewport.AtBottom()
+	m.viewport.SetHeight(h)
+	if atBottom {
+		m.viewport.GotoBottom()
+	}
 }
 
 func (m *Model) appendOutput(text string) {
@@ -462,8 +541,8 @@ func (m *Model) View() tea.View {
 	statusIndicator = lipgloss.NewStyle().MaxWidth(statusWidth).Render(statusIndicator)
 
 	inputBar := lipgloss.JoinHorizontal(
-		lipgloss.Center,
-		m.textInput.View(),
+		lipgloss.Top,
+		m.input.View(),
 		statusIndicator,
 	)
 

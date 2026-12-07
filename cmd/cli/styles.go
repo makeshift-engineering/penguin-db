@@ -149,14 +149,13 @@ func FormatPrompt(db string) string {
 	)
 }
 
-// FormatContinuationPrompt constructs the dynamic multi-line continuation prompt "penguin (dbname) -> "
+// FormatContinuationPrompt constructs the prompt for the second and later lines
+// of a statement: "->" right-aligned under FormatPrompt(db), so the SQL on every
+// line starts in the same column.
 func FormatContinuationPrompt(db string) string {
-	db = displayDB(db)
-	return fmt.Sprintf("%s %s %s ",
-		StylePromptText.Render("penguin"),
-		StylePromptDb.Render("("+db+")"),
-		StylePromptArrow.Render("->"),
-	)
+	arrow := StylePromptArrow.Render("->") + " "
+	pad := max(lipgloss.Width(FormatPrompt(db))-lipgloss.Width(arrow), 0)
+	return strings.Repeat(" ", pad) + arrow
 }
 
 // FormatConfirmPrompt constructs the destructive-statement confirmation prompt.
@@ -711,6 +710,10 @@ func FormatHelpPanel(availWidth int) string {
 		{"\\c db_name", "Shortcut: switch active working database"},
 		{"\\history", "Shortcut: list previously executed statements"},
 		{"\\export file.csv", "Shortcut: export the last result set to CSV"},
+		{"Enter", "Run input ending in ; or a \\ command, else start a new line"},
+		{"Alt+Enter / Shift+Enter", "Always start a new line, even after ;"},
+		{"Up / Down", "Move between lines; recall history from the first or last line"},
+		{"Ctrl+C", "Discard the current input; quit when the input is empty"},
 		{"PgUp / PgDn, Shift+Up / Shift+Down", "Scroll the output by a page or a line"},
 		{"\\clear", "Clear TUI screen terminal output"},
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
