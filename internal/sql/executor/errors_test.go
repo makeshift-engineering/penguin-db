@@ -96,6 +96,14 @@ func TestCleanErrorMessage_KeepsColumnContext(t *testing.T) {
 			err:  withSpan(wrapOp(ErrDivisionByZero, "evaluating WHERE"), diagnostic.Span{Start: diagnostic.Pos{Line: 1, Col: 1}}),
 			want: ErrDivisionByZero.Error()[len("executor: "):],
 		},
+		{
+			name: "diagnostic below a plain wrapper",
+			err: fmt.Errorf("projection: %w", &ExecutionDiagnosticError{
+				Diagnostic: &diagnostic.Diagnostic{Msg: "division by zero", Span: diagnostic.Span{Start: diagnostic.Pos{Line: 1, Col: 8}}},
+				Err:        wrapOp(ErrDivisionByZero, "evaluating projection item %d", 0),
+			}),
+			want: "projection: division by zero",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

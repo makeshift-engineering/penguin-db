@@ -270,31 +270,42 @@ func CleanErrorMessage(err error) string {
 	return userMessage(err)
 }
 
-func userMessage(err error) string {
-	switch e := err.(type) {
-	case *opError:
-		inner := userMessage(e.err)
-		if e.subject != "" {
-			return e.subject + ": " + inner
-		}
-		return inner
-	case *SpannedError:
-		return userMessage(e.Err)
-	case *ExecutionDiagnosticError:
-		if e.Diagnostic != nil {
-			return e.Diagnostic.Msg
-		}
-		return userMessage(e.Err)
-	}
+// cleanMessager is implemented by the executor's own error wrappers, which
+// know how to turn themselves into user facing text.
+type cleanMessager interface {
+	error
+	cleanMessage() string
+}
 
-	// Some other wrapper, such as fmt.Errorf with %w, may hold an operation
-	// further down. Its own text ends with that operation's text, so clean
-	// the part in front and the operation separately.
-	var op *opError
-	if errors.As(err, &op) {
-		full, inner := err.Error(), op.Error()
-		if head, ok := strings.CutSuffix(full, inner); ok {
-			return stripPackagePrefixes(head) + userMessage(op)
+func (e *opError) cleanMessage() string {
+	inner := userMessage(e.err)
+	if e.subject != "" {
+		return e.subject + ": " + inner
+	}
+	return inner
+}
+
+func (e *SpannedError) cleanMessage() string {
+	return userMessage(e.Err)
+}
+
+func (e *ExecutionDiagnosticError) cleanMessage() string {
+	if e.Diagnostic != nil {
+		return e.Diagnostic.Msg
+	}
+	return userMessage(e.Err)
+}
+
+func userMessage(err error) string {
+	// errors.As finds the outermost executor wrapper. Any other wrapper in
+	// front of it, such as fmt.Errorf with %w, has text that ends with the
+	// executor wrapper's text, so clean the part in front and the executor
+	// wrapper separately. When err is itself the executor wrapper, the part
+	// in front is empty.
+	var cm cleanMessager
+	if errors.As(err, &cm) {
+		if head, ok := strings.CutSuffix(err.Error(), cm.Error()); ok {
+			return stripPackagePrefixes(head) + cm.cleanMessage()
 		}
 	}
 	return stripPackagePrefixes(err.Error())
