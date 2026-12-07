@@ -146,10 +146,7 @@ func FormatContinuationPrompt(db string) string {
 }
 
 // FormatConfirmPrompt constructs the destructive-statement confirmation prompt.
-func FormatConfirmPrompt(db string) string {
-	if db == "" {
-		db = "testdb"
-	}
+func FormatConfirmPrompt() string {
 	return fmt.Sprintf("%s %s ",
 		StylePromptText.Render("penguin"),
 		StyleWarningText.Render("(confirm y/n)"),

@@ -13,13 +13,13 @@ import (
 const FixedConfigPath = "configs/config.json"
 
 // LoadFixedConfig reads JSON configuration from configs/config.json if available.
-func LoadFixedConfig() (string, int) {
-	defaultHost := "127.0.0.1"
-	defaultPort := 5433
+func LoadFixedConfig() (host string, port int) {
+	host = "127.0.0.1"
+	port = 5433
 
 	file, err := os.Open(FixedConfigPath)
 	if err != nil {
-		return defaultHost, defaultPort
+		return host, port
 	}
 	defer file.Close()
 
@@ -30,14 +30,14 @@ func LoadFixedConfig() (string, int) {
 		} `json:"gateway"`
 	}
 	if err := json.NewDecoder(file).Decode(&doc); err != nil {
-		return defaultHost, defaultPort
+		return host, port
 	}
 
 	if doc.Gateway != nil && doc.Gateway.PGWirePort != 0 {
-		defaultPort = doc.Gateway.PGWirePort
+		port = doc.Gateway.PGWirePort
 	}
 
-	return defaultHost, defaultPort
+	return host, port
 }
 
 func main() {

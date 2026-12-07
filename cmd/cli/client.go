@@ -101,17 +101,21 @@ func (c *PGClient) Connect() error {
 		return fmt.Errorf("SSL response read failed: %w", err)
 	}
 
-	// 2. Send StartupMessage
+	// 2. Send StartupMessage as a single frame: int32 length, int32 protocol
+	// version, null-terminated key/value pairs, then a final terminator.
 	var payload bytes.Buffer
 	var ver [4]byte
 	binary.BigEndian.PutUint32(ver[:], ProtocolVersion3)
 	payload.Write(ver[:])
-	payload.WriteString(fmt.Sprintf("user\x00%s\x00database\x00%s\x00\x00", c.user, c.activeDb))
+	fmt.Fprintf(&payload, "user\x00%s\x00database\x00%s\x00\x00", c.user, c.activeDb)
 
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(payload.Len()+4))
-	c.conn.Write(lenBuf[:])
-	c.conn.Write(payload.Bytes())
+	startup := make([]byte, 4, 4+payload.Len())
+	binary.BigEndian.PutUint32(startup, uint32(payload.Len()+4))
+	startup = append(startup, payload.Bytes()...)
+	if _, err := c.conn.Write(startup); err != nil {
+		c.Close()
+		return fmt.Errorf("StartupMessage write failed: %w", err)
+	}
 
 	// 3. Read Authentication & ReadyForQuery packet stream
 	for {
@@ -136,8 +140,8 @@ func (c *PGClient) Connect() error {
 			// Trust Auth Success
 		case MsgParameterStatus:
 			r := bytes.NewReader(pData)
-			k, _ := c.readCString(r)
-			v, _ := c.readCString(r)
+			k, _ := readCString(r)
+			v, _ := readCString(r)
 			if k == "server_version" {
 				c.serverVer = v
 			}
@@ -221,46 +225,20 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 
 		switch typeByte[0] {
 		case MsgRowDescription:
-			r := bytes.NewReader(pData)
-			var fieldCount int16
-			binary.Read(r, binary.BigEndian, &fieldCount)
-			res.Columns = make([]ColumnHeader, fieldCount)
-			for i := 0; i < int(fieldCount); i++ {
-				name, _ := c.readCString(r)
-				var tableOID int32
-				var attrNum int16
-				var typeOID int32
-				var typeSize int16
-				var typeMod int32
-				var formatCode int16
-				binary.Read(r, binary.BigEndian, &tableOID)
-				binary.Read(r, binary.BigEndian, &attrNum)
-				binary.Read(r, binary.BigEndian, &typeOID)
-				binary.Read(r, binary.BigEndian, &typeSize)
-				binary.Read(r, binary.BigEndian, &typeMod)
-				binary.Read(r, binary.BigEndian, &formatCode)
-				res.Columns[i] = ColumnHeader{
-					Name:    name,
-					TypeOID: typeOID,
-					Size:    typeSize,
-				}
+			// The frame was read in full, so a bad payload is reported and the
+			// stream keeps going until ReadyForQuery.
+			cols, err := parseRowDescription(pData)
+			if err != nil {
+				res.Error = fmt.Errorf("malformed RowDescription: %w", err)
+				continue
 			}
+			res.Columns = cols
 
 		case MsgDataRow:
-			r := bytes.NewReader(pData)
-			var colCount int16
-			binary.Read(r, binary.BigEndian, &colCount)
-			row := make([]string, colCount)
-			for i := 0; i < int(colCount); i++ {
-				var valLen int32
-				binary.Read(r, binary.BigEndian, &valLen)
-				if valLen == -1 {
-					row[i] = "NULL"
-				} else {
-					valBytes := make([]byte, valLen)
-					r.Read(valBytes)
-					row[i] = string(valBytes)
-				}
+			row, err := parseDataRow(pData)
+			if err != nil {
+				res.Error = fmt.Errorf("malformed DataRow: %w", err)
+				continue
 			}
 			res.Rows = append(res.Rows, row)
 
@@ -286,6 +264,79 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 	}
 }
 
+// rowFieldInfo is the fixed-size tail that follows each column name in a
+// RowDescription message.
+type rowFieldInfo struct {
+	TableOID   int32
+	AttrNum    int16
+	TypeOID    int32
+	TypeSize   int16
+	TypeMod    int32
+	FormatCode int16
+}
+
+// parseRowDescription decodes a RowDescription ('T') payload into column headers.
+func parseRowDescription(pData []byte) ([]ColumnHeader, error) {
+	r := bytes.NewReader(pData)
+	var fieldCount int16
+	if err := binary.Read(r, binary.BigEndian, &fieldCount); err != nil {
+		return nil, err
+	}
+	if fieldCount < 0 {
+		return nil, fmt.Errorf("negative field count %d", fieldCount)
+	}
+	cols := make([]ColumnHeader, fieldCount)
+	for i := range cols {
+		name, err := readCString(r)
+		if err != nil {
+			return nil, err
+		}
+		var info rowFieldInfo
+		if err := binary.Read(r, binary.BigEndian, &info); err != nil {
+			return nil, err
+		}
+		cols[i] = ColumnHeader{
+			Name:    name,
+			TypeOID: info.TypeOID,
+			Size:    info.TypeSize,
+		}
+	}
+	return cols, nil
+}
+
+// parseDataRow decodes a DataRow ('D') payload into text column values.
+// SQL NULL (length -1) is rendered as the string NULL.
+func parseDataRow(pData []byte) ([]string, error) {
+	r := bytes.NewReader(pData)
+	var colCount int16
+	if err := binary.Read(r, binary.BigEndian, &colCount); err != nil {
+		return nil, err
+	}
+	if colCount < 0 {
+		return nil, fmt.Errorf("negative column count %d", colCount)
+	}
+	row := make([]string, colCount)
+	for i := range row {
+		var valLen int32
+		if err := binary.Read(r, binary.BigEndian, &valLen); err != nil {
+			return nil, err
+		}
+		if valLen == -1 {
+			row[i] = "NULL"
+			continue
+		}
+		if valLen < 0 || int(valLen) > r.Len() {
+			return nil, fmt.Errorf("column %d length %d out of range", i, valLen)
+		}
+		valBytes := make([]byte, valLen)
+		if _, err := io.ReadFull(r, valBytes); err != nil {
+			return nil, err
+		}
+		row[i] = string(valBytes)
+	}
+	return row, nil
+}
+
 func (c *PGClient) parseErrorResponse(pData []byte) string {
 	var parts []string
 	r := bytes.NewReader(pData)
@@ -294,7 +345,7 @@ func (c *PGClient) parseErrorResponse(pData []byte) string {
 		if err != nil || typeByte == 0 {
 			break
 		}
-		str, err := c.readCString(r)
+		str, err := readCString(r)
 		if err != nil {
 			break
 		}
@@ -321,7 +372,7 @@ func (c *PGClient) readInt32() (int32, error) {
 	return int32(binary.BigEndian.Uint32(buf[:])), nil
 }
 
-func (c *PGClient) readCString(r io.Reader) (string, error) {
+func readCString(r io.Reader) (string, error) {
 	var buf bytes.Buffer
 	var oneByte [1]byte
 	for {

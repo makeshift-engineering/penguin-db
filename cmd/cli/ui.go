@@ -28,7 +28,7 @@ var (
 
 // isDestructive flags statements that can cause irreversible or broad data loss,
 // returning a human-readable reason to show in the confirmation panel.
-func isDestructive(sql string) (bool, string) {
+func isDestructive(sql string) (destructive bool, reason string) {
 	switch {
 	case reDropOrTruncate.MatchString(sql):
 		return true, "This permanently drops or empties a table or database."
@@ -63,7 +63,7 @@ type Model struct {
 }
 
 // NewModel instantiates a new Bubbletea TUI Model.
-func NewModel(client *PGClient, host string, port int, activeDb string) Model {
+func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter SQL statement (ending with ;) or \\h for help..."
 	ti.Focus()
@@ -76,7 +76,7 @@ func NewModel(client *PGClient, host string, port int, activeDb string) Model {
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(ColorPrimary)
 
-	m := Model{
+	m := &Model{
 		client:     client,
 		textInput:  ti,
 		viewport:   vp,
@@ -93,11 +93,11 @@ func NewModel(client *PGClient, host string, port int, activeDb string) Model {
 	return m
 }
 
-func (m Model) Init() tea.Cmd {
+func (m *Model) Init() tea.Cmd {
 	return textinput.Blink
 }
 
-func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var (
 		tiCmd tea.Cmd
 		vpCmd tea.Cmd
@@ -266,24 +266,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.appendOutput(fmt.Sprintf("%s %s", FormatContinuationPrompt(m.activeDb), val))
 			}
 
-			fullSql := strings.TrimSpace(strings.Join(m.multiBuffer, "\n"))
+			fullSQL := strings.TrimSpace(strings.Join(m.multiBuffer, "\n"))
 
 			// Check if complete statement ends with ';'
-			if strings.HasSuffix(fullSql, ";") {
+			if strings.HasSuffix(fullSQL, ";") {
 				m.multiBuffer = nil
 				m.setPrompt(FormatPrompt(m.activeDb))
 
-				if destructive, reason := isDestructive(fullSql); destructive {
-					m.confirmSQL = fullSql
+				if destructive, reason := isDestructive(fullSQL); destructive {
+					m.confirmSQL = fullSQL
 					m.confirmDesc = reason
-					m.setPrompt(FormatConfirmPrompt(m.activeDb))
-					m.appendOutput(FormatConfirmBox(fullSql, reason, m.termWidth()))
+					m.setPrompt(FormatConfirmPrompt())
+					m.appendOutput(FormatConfirmBox(fullSQL, reason, m.termWidth()))
 					return m, nil
 				}
 
-				m.history = append(m.history, fullSql)
+				m.history = append(m.history, fullSQL)
 				m.loading = true
-				return m, tea.Batch(execQueryCmd(m.client, fullSql), m.spinner.Tick)
+				return m, tea.Batch(execQueryCmd(m.client, fullSQL), m.spinner.Tick)
 			}
 
 			// Statement incomplete: switch to continuation prompt
@@ -316,7 +316,7 @@ const statusWidth = 30
 
 // termWidth returns the current terminal width, falling back to a sane default
 // before the first tea.WindowSizeMsg arrives.
-func (m Model) termWidth() int {
+func (m *Model) termWidth() int {
 	if m.width <= 0 {
 		return 80
 	}
@@ -348,7 +348,7 @@ func (m *Model) appendOutput(text string) {
 }
 
 // exportLastResultCSV writes the most recent result set to a CSV file on disk.
-func (m Model) exportLastResultCSV(filename string) string {
+func (m *Model) exportLastResultCSV(filename string) string {
 	if filename == "" {
 		return FormatErrorBox("usage: \\export <filename.csv>", m.termWidth())
 	}
@@ -384,7 +384,7 @@ func (m Model) exportLastResultCSV(filename string) string {
 	return StyleSuccessBox.Render(fmt.Sprintf("Exported %d row(s) to %s", len(res.Rows), filename))
 }
 
-func (m Model) View() tea.View {
+func (m *Model) View() tea.View {
 	var statusIndicator string
 	switch {
 	case m.loading:
