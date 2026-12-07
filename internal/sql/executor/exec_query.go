@@ -3,7 +3,10 @@ package executor
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/codec"
@@ -22,11 +25,7 @@ func (e *Executor) execQuery(ctx context.Context, plan *planner.QueryPlan) (*Res
 	// Convert internal rows to the output format.
 	resultRows := make([][]any, len(rows))
 	for i, r := range rows {
-		if len(plan.Columns) > 0 && len(r.values) > len(plan.Columns) {
-			resultRows[i] = r.values[:len(plan.Columns)]
-		} else {
-			resultRows[i] = r.values
-		}
+		resultRows[i] = r.values
 	}
 
 	columns := make([]ColumnInfo, len(plan.Columns))
@@ -77,12 +76,12 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 	rt := node.Table
 	prefix, err := encoding.EncodeScanPrefix(rt.Database, rt.Table)
 	if err != nil {
-		return nil, fmt.Errorf("executor: encoding scan prefix for %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "encoding scan prefix for %q.%q", rt.Database, rt.Table)
 	}
 
 	iter, err := e.kv.Scan(ctx, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 	defer iter.Close()
 
@@ -98,18 +97,18 @@ func (e *Executor) execScan(ctx context.Context, node *planner.ScanNode) ([]row,
 
 		encoded, err := codec.Decode(value)
 		if err != nil {
-			return nil, fmt.Errorf("executor: decoding row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "decoding row from %q.%q", rt.Database, rt.Table)
 		}
 
 		vals, err := decodeRowToAny(encoded, activeCount, indexMap)
 		if err != nil {
-			return nil, fmt.Errorf("executor: converting row from %q.%q: %w", rt.Database, rt.Table, err)
+			return nil, wrapOp(err, "converting row from %q.%q", rt.Database, rt.Table)
 		}
 
 		rows = append(rows, row{values: vals})
 	}
 	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("executor: scanning %q.%q: %w", rt.Database, rt.Table, err)
+		return nil, wrapOp(err, "scanning %q.%q", rt.Database, rt.Table)
 	}
 
 	return rows, nil
@@ -148,7 +147,7 @@ func (e *Executor) execProject(ctx context.Context, node *planner.ProjectNode) (
 		for i, item := range node.Items {
 			v, err := evalExpr(item.Expr, r)
 			if err != nil {
-				return nil, fmt.Errorf("executor: evaluating projection item %d: %w", i, err)
+				return nil, withSpan(wrapOp(err, "evaluating projection item %d", i), item.Expr.Span())
 			}
 			vals[i] = v
 		}
@@ -218,7 +217,7 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 			}
 			keyParts = append(keyParts, v)
 		}
-		keyStr := fmt.Sprintf("%v", keyParts)
+		keyStr := valuesKey(keyParts)
 		if idx, ok := groupIndex[keyStr]; ok {
 			groups[idx].rows = append(groups[idx].rows, r)
 		} else {
@@ -233,9 +232,18 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 		groups = append(groups, group{rows: nil})
 	}
 
-	// Evaluate aggregates for each group.
+	// Evaluate aggregates (and HAVING, if present) for each group.
 	var result []row
 	for _, g := range groups {
+		if node.Having != nil {
+			match, err := evalAggregateCond(node.Having, g.rows)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
 		vals := make([]any, len(node.Aggregates))
 		for i, agg := range node.Aggregates {
 			v, err := evalAggregateExpr(agg.Expr, g.rows)
@@ -255,6 +263,17 @@ func (e *Executor) execAggregate(ctx context.Context, node *planner.AggregateNod
 // reference or a literal), it evaluates against the first row of the
 // group.
 func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) {
+	val, err := evalAggregateExprInternal(expr, groupRows)
+	if err != nil {
+		if expr != nil {
+			return nil, withSpan(err, expr.Span())
+		}
+		return nil, err
+	}
+	return val, nil
+}
+
+func evalAggregateExprInternal(expr planner.ResolvedExpr, groupRows []row) (any, error) {
 	switch e := expr.(type) {
 	case *planner.ResolvedFunctionCall:
 		return evalAggregateFunc(e, groupRows)
@@ -271,6 +290,30 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 		if left == nil || right == nil {
 			return nil, nil
 		}
+		if isDecimalAny(left) || isDecimalAny(right) || e.ResolvedType() == ast.TypeDecimal {
+			lr, err := toRat(left)
+			if err != nil {
+				return nil, err
+			}
+			rr, err := toRat(right)
+			if err != nil {
+				return nil, err
+			}
+			result, err := computeDecimalArithmetic(e.Op, lr, rr)
+			if err != nil {
+				return nil, spanDivByZero(err, e.Right)
+			}
+			return coerceRatResult(result, e.ResolvedType())
+		}
+		if isIntegerAny(left) && isIntegerAny(right) && e.Op != planner.OpDiv {
+			li, _ := toInt64(left)
+			ri, _ := toInt64(right)
+			result, err := computeIntegerArithmetic(e.Op, li, ri)
+			if err != nil {
+				return nil, spanDivByZero(err, e.Right)
+			}
+			return coerceIntegerResult(result, e.ResolvedType())
+		}
 		lf, err := toFloat64(left)
 		if err != nil {
 			return nil, err
@@ -281,9 +324,9 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 		}
 		result, err := computeBinaryArithmetic(e.Op, lf, rf)
 		if err != nil {
-			return nil, err
+			return nil, spanDivByZero(err, e.Right)
 		}
-		return coerceResultByKind(result, e.ResolvedType()), nil
+		return coerceResultByKind(result, e.ResolvedType())
 	case *planner.ResolvedUnaryExpr:
 		operand, err := evalAggregateExpr(e.Operand, groupRows)
 		if err != nil {
@@ -292,11 +335,30 @@ func evalAggregateExpr(expr planner.ResolvedExpr, groupRows []row) (any, error) 
 		if operand == nil {
 			return nil, nil
 		}
+		if e.Op == planner.OpAdd {
+			return operand, nil
+		}
+		if isDecimalAny(operand) || e.ResolvedType() == ast.TypeDecimal {
+			rat, err := toRat(operand)
+			if err != nil {
+				return nil, err
+			}
+			neg := new(big.Rat).Neg(rat)
+			return coerceRatResult(neg, e.ResolvedType())
+		}
+		if isIntegerAny(operand) {
+			value, _ := toInt64(operand)
+			result, err := computeIntegerArithmetic(planner.OpSub, 0, value)
+			if err != nil {
+				return nil, err
+			}
+			return coerceIntegerResult(result, e.ResolvedType())
+		}
 		f, err := toFloat64(operand)
 		if err != nil {
 			return nil, err
 		}
-		return coerceResultByKind(-f, e.ResolvedType()), nil
+		return coerceResultByKind(-f, e.ResolvedType())
 	default:
 		// For non-aggregate expressions (column refs, literals), evaluate
 		// against the first row. If the group is empty, return nil.
@@ -365,6 +427,14 @@ func evalSum(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
 		return nil, nil // SUM of empty set is NULL
 	}
 
+	argType := fn.Args[0].ResolvedType()
+	if argType == ast.TypeDecimal || fn.ResolvedType() == ast.TypeDecimal {
+		return accumulateDecimalSum(fn, groupRows)
+	}
+	if argType == ast.TypeInt || argType == ast.TypeBigInt {
+		return accumulateIntegerSum(fn, groupRows)
+	}
+
 	sum, count, err := accumulateNumericGroup(fn, groupRows)
 	if err != nil {
 		return nil, err
@@ -372,13 +442,99 @@ func evalSum(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
 	if count == 0 {
 		return nil, nil
 	}
-	return coerceResultByKind(sum, fn.ResolvedType()), nil
+	return coerceResultByKind(sum, fn.ResolvedType())
+}
+
+// accumulateDecimalSum evaluates a DECIMAL SUM expression using big.Rat arithmetic,
+// preserving precision.
+func accumulateDecimalSum(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
+	sum := new(big.Rat)
+	var count int64
+	var seen map[string]struct{}
+	if fn.Distinct {
+		seen = make(map[string]struct{})
+	}
+
+	for _, r := range groupRows {
+		v, err := evalExpr(fn.Args[0], r)
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			continue
+		}
+		val, err := toRat(v)
+		if err != nil {
+			return nil, err
+		}
+		if fn.Distinct {
+			key := val.RatString()
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		sum.Add(sum, val)
+		count++
+	}
+
+	if count == 0 {
+		return nil, nil
+	}
+	return coerceRatResult(sum, fn.ResolvedType())
+}
+
+// accumulateIntegerSum evaluates an integer SUM expression using int64 arithmetic,
+// detecting overflow and preserving precision above 2^53.
+func accumulateIntegerSum(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
+	var sum int64
+	var count int64
+	var seen map[any]struct{}
+	if fn.Distinct {
+		seen = make(map[any]struct{})
+	}
+
+	for _, r := range groupRows {
+		v, err := evalExpr(fn.Args[0], r)
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			continue
+		}
+		if fn.Distinct {
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+		}
+		val, err := toInt64(v)
+		if err != nil {
+			return nil, err
+		}
+		newSum, err := computeIntegerArithmetic(planner.OpAdd, sum, val)
+		if err != nil {
+			return nil, err
+		}
+		sum = newSum
+		count++
+	}
+
+	if count == 0 {
+		return nil, nil
+	}
+	return coerceIntegerResult(sum, fn.ResolvedType())
 }
 
 // evalAvg implements AVG([DISTINCT] expr).
 func evalAvg(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
 	if len(groupRows) == 0 {
 		return nil, nil
+	}
+
+	argType := fn.Args[0].ResolvedType()
+	if argType == ast.TypeDecimal || fn.ResolvedType() == ast.TypeDecimal {
+		return accumulateDecimalAvg(fn, groupRows)
 	}
 
 	sum, count, err := accumulateNumericGroup(fn, groupRows)
@@ -389,6 +545,46 @@ func evalAvg(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
 		return nil, nil
 	}
 	return sum / float64(count), nil
+}
+
+// accumulateDecimalAvg evaluates a DECIMAL AVG expression using big.Rat arithmetic,
+// preserving precision.
+func accumulateDecimalAvg(fn *planner.ResolvedFunctionCall, groupRows []row) (any, error) {
+	sum := new(big.Rat)
+	var count int64
+	var seen map[string]struct{}
+	if fn.Distinct {
+		seen = make(map[string]struct{})
+	}
+
+	for _, r := range groupRows {
+		v, err := evalExpr(fn.Args[0], r)
+		if err != nil {
+			return nil, err
+		}
+		if v == nil {
+			continue
+		}
+		val, err := toRat(v)
+		if err != nil {
+			return nil, err
+		}
+		if fn.Distinct {
+			key := val.RatString()
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		sum.Add(sum, val)
+		count++
+	}
+
+	if count == 0 {
+		return nil, nil
+	}
+	avg := new(big.Rat).Quo(sum, new(big.Rat).SetInt64(count))
+	return coerceRatResult(avg, fn.ResolvedType())
 }
 
 // evalMinMax implements MIN(expr) and MAX(expr).
@@ -456,7 +652,7 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			cmp, err := compareValues(vi, vj)
 			if err != nil {
-				sortErr = err
+				sortErr = withSpan(err, item.Expr.Span())
 				return false
 			}
 			if cmp == 0 {
@@ -467,14 +663,8 @@ func (e *Executor) execSort(ctx context.Context, node *planner.SortNode) ([]row,
 			}
 			return cmp < 0
 		}
-		if len(rows[i].values) > 0 && len(rows[j].values) > 0 {
-			if cmpFirst, err := compareValues(rows[i].values[0], rows[j].values[0]); err == nil && cmpFirst != 0 {
-				if len(node.Items) > 0 && node.Items[0].Direction == ast.OrderDesc {
-					return cmpFirst > 0
-				}
-				return cmpFirst < 0
-			}
-		}
+		// Rows that tie on every key keep their input order (the sort is
+		// stable). SQL leaves that order unspecified.
 		return false
 	})
 	if sortErr != nil {
@@ -499,6 +689,10 @@ func (e *Executor) execLimit(ctx context.Context, node *planner.LimitNode) ([]ro
 		rows = rows[node.Offset:]
 	}
 
+	if node.Count == 0 {
+		return nil, nil
+	}
+
 	// Apply limit.
 	if node.Count > 0 && int(node.Count) < len(rows) {
 		rows = rows[:node.Count]
@@ -517,7 +711,7 @@ func (e *Executor) execDistinct(ctx context.Context, node *planner.DistinctNode)
 	seen := make(map[string]struct{})
 	var result []row
 	for _, r := range rows {
-		key := fmt.Sprintf("%v", r.values)
+		key := valuesKey(r.values)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -525,4 +719,21 @@ func (e *Executor) execDistinct(ctx context.Context, node *planner.DistinctNode)
 		result = append(result, r)
 	}
 	return result, nil
+}
+
+// valuesKey creates a collision-resistant key for grouping and DISTINCT.
+// Each value includes its type and length-delimited representation.
+func valuesKey(values []any) string {
+	var builder strings.Builder
+	for _, value := range values {
+		typeName := fmt.Sprintf("%T", value)
+		valueText := fmt.Sprintf("%v", value)
+		builder.WriteString(strconv.Itoa(len(typeName)))
+		builder.WriteByte(':')
+		builder.WriteString(typeName)
+		builder.WriteString(strconv.Itoa(len(valueText)))
+		builder.WriteByte(':')
+		builder.WriteString(valueText)
+	}
+	return builder.String()
 }

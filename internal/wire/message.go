@@ -4,18 +4,23 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"strconv"
 )
 
 // Protocol constants and magic numbers for PostgreSQL Wire Protocol v3.
 const (
-	ProtocolVersion3 = 196608   // Protocol version 3.0 (0x00030000)
-	SSLRequestCode   = 80877103 // SSL negotiation request code (0x04D2162F)
+	ProtocolVersion3  = 196608   // Protocol version 3.0 (0x00030000)
+	SSLRequestCode    = 80877103 // SSL negotiation request code (0x04D2162F)
+	CancelRequestCode = 80877102 // Query cancel request code (0x04D2162E)
+	GSSENCRequestCode = 80877104 // GSSAPI encryption request code (0x04D21630)
 )
 
 // Frontend message type identifiers sent from client to server.
 const (
 	MessageQuery     byte = 'Q' // Simple Query message
 	MessageTerminate byte = 'X' // Terminate Connection message
+	MessageSync      byte = 'S' // Extended query Sync message
+	MessageFlush     byte = 'H' // Extended query Flush message
 )
 
 // Backend message type identifiers sent from server to client.
@@ -27,6 +32,8 @@ const (
 	MessageDataRow         byte = 'D' // Data Row tuple payload
 	MessageCommandComplete byte = 'C' // Command Execution Complete tag
 	MessageErrorResponse   byte = 'E' // Error response message
+	MessageEmptyQuery      byte = 'I' // Empty query response
+	MessageNegotiateProto  byte = 'v' // NegotiateProtocolVersion response
 )
 
 // Authentication sub-type codes.
@@ -95,14 +102,6 @@ func readInt32(r io.Reader) (int32, error) {
 	return int32(binary.BigEndian.Uint32(buf[:])), nil
 }
 
-func readInt16(r io.Reader) (int16, error) {
-	var buf [2]byte
-	if _, err := io.ReadFull(r, buf[:]); err != nil {
-		return 0, err
-	}
-	return int16(binary.BigEndian.Uint16(buf[:])), nil
-}
-
 func readCString(r io.Reader) (string, error) {
 	var buf bytes.Buffer
 	var oneByte [1]byte
@@ -139,20 +138,75 @@ func encodeReadyForQuery(status byte) []byte {
 	return buf.finish(MessageReadyForQuery)
 }
 
+func encodeEmptyQueryResponse() []byte {
+	return newMessageBuffer().finish(MessageEmptyQuery)
+}
+
+// encodeNegotiateProtocolVersion tells the client the newest protocol version
+// the server supports (major and minor, encoded like the startup version) and
+// which _pq_ startup options it ignored.
+func encodeNegotiateProtocolVersion(version int32, unrecognized []string) []byte {
+	buf := newMessageBuffer()
+	buf.writeInt32(version)
+	buf.writeInt32(int32(len(unrecognized)))
+	for _, opt := range unrecognized {
+		buf.writeCString(opt)
+	}
+	return buf.finish(MessageNegotiateProto)
+}
+
 func encodeCommandComplete(tag string) []byte {
 	buf := newMessageBuffer()
 	buf.writeCString(tag)
 	return buf.finish(MessageCommandComplete)
 }
 
-func encodeErrorResponse(severity, code, message string) []byte {
+// WireError holds all fields needed for a PostgreSQL ErrorResponse packet.
+// Only Severity, Code, and Message are required; the rest are optional.
+type WireError struct {
+	Severity string // S: "ERROR", "FATAL", "WARNING"
+	Code     string // C: SQLSTATE (e.g. "42601")
+	Message  string // M: primary human-readable message
+	Detail   string // D: optional elaboration (e.g. source snippet)
+	Hint     string // H: optional remediation suggestion
+	Position int    // P: 1-based character offset in query (0 = omit)
+}
+
+// encodeRichErrorResponse constructs a PostgreSQL ErrorResponse packet with
+// the full set of structured fields. Clients like psql render these
+// natively. In particular, the Position field triggers psql's built-in
+// caret display on the original query line.
+func encodeRichErrorResponse(e *WireError) []byte {
 	buf := newMessageBuffer()
 	buf.writeByte('S')
-	buf.writeCString(severity)
+	buf.writeCString(e.Severity)
 	buf.writeByte('C')
-	buf.writeCString(code)
+	buf.writeCString(e.Code)
 	buf.writeByte('M')
-	buf.writeCString(message)
+	buf.writeCString(e.Message)
+	if e.Detail != "" {
+		buf.writeByte('D')
+		buf.writeCString(e.Detail)
+	}
+	if e.Hint != "" {
+		buf.writeByte('H')
+		buf.writeCString(e.Hint)
+	}
+	if e.Position > 0 {
+		buf.writeByte('P')
+		buf.writeCString(strconv.Itoa(e.Position))
+	}
 	buf.writeByte(0)
 	return buf.finish(MessageErrorResponse)
+}
+
+// encodeErrorResponse constructs a basic PostgreSQL ErrorResponse with only
+// Severity, SQLSTATE Code, and Message fields. It delegates to
+// encodeRichErrorResponse for consistent packet encoding.
+func encodeErrorResponse(severity, code, message string) []byte {
+	return encodeRichErrorResponse(&WireError{
+		Severity: severity,
+		Code:     code,
+		Message:  message,
+	})
 }

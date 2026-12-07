@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"google.golang.org/grpc"
@@ -25,6 +27,10 @@ const FixedConfigPath = "configs/config.json"
 
 // GatewayConfig holds configuration settings for the SQL Wire Protocol Gateway daemon.
 type GatewayConfig struct {
+	// PGWireHost is the interface the pgwire listener binds to. The gateway
+	// has no authentication, so it defaults to loopback; set it to 0.0.0.0
+	// or a specific address only on a trusted network.
+	PGWireHost  string `json:"pgwire_host"`
 	PGWirePort  int    `json:"pgwire_port"`
 	StorageAddr string `json:"storage_addr"`
 }
@@ -32,6 +38,7 @@ type GatewayConfig struct {
 // DefaultGatewayConfig provides default fallback values when configuration file is absent.
 func DefaultGatewayConfig() *GatewayConfig {
 	return &GatewayConfig{
+		PGWireHost:  "127.0.0.1",
 		PGWirePort:  5433,
 		StorageAddr: "127.0.0.1:50051",
 	}
@@ -58,6 +65,9 @@ func LoadFixedConfig() *GatewayConfig {
 	}
 
 	if doc.Gateway != nil {
+		if doc.Gateway.PGWireHost != "" {
+			cfg.PGWireHost = doc.Gateway.PGWireHost
+		}
 		if doc.Gateway.PGWirePort != 0 {
 			cfg.PGWirePort = doc.Gateway.PGWirePort
 		}
@@ -72,8 +82,15 @@ func LoadFixedConfig() *GatewayConfig {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("Gateway server error: %v", err)
+	}
+}
+
+func run() error {
 	portFlag := flag.Int("port", 0, "PenguinDB pgwire TCP server port (overrides config.json)")
 	pFlag := flag.Int("p", 0, "PenguinDB pgwire TCP server port short (overrides config.json)")
+	hostFlag := flag.String("host", "", "Interface the pgwire listener binds to (overrides config.json, default 127.0.0.1)")
 	storageAddrFlag := flag.String("storage-addr", "", "Remote storage node gRPC address (overrides config.json)")
 	flag.Parse()
 
@@ -85,19 +102,22 @@ func main() {
 		cfg.PGWirePort = *pFlag
 	}
 
+	if *hostFlag != "" {
+		cfg.PGWireHost = *hostFlag
+	}
 	if *storageAddrFlag != "" {
 		cfg.StorageAddr = *storageAddrFlag
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	log.Printf("Connecting Gateway to storage gRPC server at %s...", cfg.StorageAddr)
 	conn, err := grpc.NewClient(cfg.StorageAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		log.Fatalf("Failed to connect to storage node at %s: %v", cfg.StorageAddr, err)
+		return fmt.Errorf("failed to connect to storage node at %s: %w", cfg.StorageAddr, err)
 	}
 	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	grpcClient := storagepb.NewStorageServiceClient(conn)
 	store := kv.NewRemoteKV(grpcClient)
@@ -112,14 +132,18 @@ func main() {
 
 	cat, err := catalog.NewCatalog(ctx, store)
 	if err != nil {
-		cat = catalog.NewEmptyCatalog()
+		return fmt.Errorf("failed to load catalog from storage at %s: %w", cfg.StorageAddr, err)
 	}
 	exec := executor.New(store, cat)
-	addr := fmt.Sprintf(":%d", cfg.PGWirePort)
+	addr := net.JoinHostPort(cfg.PGWireHost, strconv.Itoa(cfg.PGWirePort))
 	server := wire.NewServer(addr, exec, cat)
 
-	log.Printf("PenguinDB SQL Gateway Server listening on pgwire port %d (connected to storage node at %s)...", cfg.PGWirePort, cfg.StorageAddr)
-	if err := server.Start(ctx); err != nil {
-		log.Fatalf("Gateway server error: %v", err)
+	if ip := net.ParseIP(cfg.PGWireHost); cfg.PGWireHost != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		log.Printf("Warning: pgwire listener on %s accepts connections from other hosts without authentication", addr)
 	}
+	log.Printf("PenguinDB SQL Gateway Server listening on %s (connected to storage node at %s)...", addr, cfg.StorageAddr)
+	if err := server.Start(ctx); err != nil {
+		return fmt.Errorf("gateway server error: %w", err)
+	}
+	return nil
 }

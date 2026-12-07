@@ -4,12 +4,21 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/codec"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 )
+
+// decimalValue is the runtime representation of a DECIMAL column value.
+type decimalValue string
+
+func (d decimalValue) String() string {
+	return string(d)
+}
 
 // columnValueToAny converts a decoded codec.ColumnValue into a Go any
 // value. NULL columns become nil.
@@ -32,7 +41,10 @@ func columnValueToAny(cv codec.ColumnValue) (any, error) {
 		return v, err
 	case ast.TypeDecimal:
 		v, err := cv.AsDecimal()
-		return v, err
+		if err != nil {
+			return nil, err
+		}
+		return decimalValue(v), nil
 	case ast.TypeVarchar, ast.TypeText:
 		v, err := cv.AsString()
 		return v, err
@@ -83,11 +95,14 @@ func anyToColumnValue(v any, typ ast.DataTypeKind) (codec.ColumnValue, error) {
 		}
 		return codec.DoubleValue(f), nil
 	case ast.TypeDecimal:
-		s, ok := v.(string)
-		if !ok {
+		switch s := v.(type) {
+		case decimalValue:
+			return codec.DecimalValue(string(s))
+		case string:
+			return codec.DecimalValue(s)
+		default:
 			return codec.ColumnValue{}, fmt.Errorf("%w: cannot convert %T to DECIMAL", ErrTypeMismatch, v)
 		}
-		return codec.DecimalValue(s)
 	case ast.TypeVarchar:
 		s, ok := v.(string)
 		if !ok {
@@ -120,8 +135,6 @@ func anyToColumnValue(v any, typ ast.DataTypeKind) (codec.ColumnValue, error) {
 // toInt32 coerces a numeric any value to int32, with range checking.
 func toInt32(v any) (int32, error) {
 	switch n := v.(type) {
-	case int:
-		return int32(n), nil
 	case int32:
 		return n, nil
 	case int64:
@@ -130,17 +143,12 @@ func toInt32(v any) (int32, error) {
 		}
 		return int32(n), nil
 	case float32:
-		return int32(n), nil
+		return toInt32(float64(n))
 	case float64:
+		if math.IsNaN(n) || n < math.MinInt32 || n > math.MaxInt32 {
+			return 0, fmt.Errorf("%w: %v overflows INT", ErrTypeMismatch, n)
+		}
 		return int32(n), nil
-	case string:
-		if i, err := strconv.ParseInt(n, 10, 32); err == nil {
-			return int32(i), nil
-		}
-		if f, err := strconv.ParseFloat(n, 64); err == nil {
-			return int32(f), nil
-		}
-		return 0, fmt.Errorf("%w: cannot convert %T to INT", ErrTypeMismatch, v)
 	default:
 		return 0, fmt.Errorf("%w: cannot convert %T to INT", ErrTypeMismatch, v)
 	}
@@ -149,24 +157,17 @@ func toInt32(v any) (int32, error) {
 // toInt64 coerces a numeric any value to int64.
 func toInt64(v any) (int64, error) {
 	switch n := v.(type) {
-	case int:
-		return int64(n), nil
 	case int32:
 		return int64(n), nil
 	case int64:
 		return n, nil
 	case float32:
-		return int64(n), nil
+		return toInt64(float64(n))
 	case float64:
+		if math.IsNaN(n) || n < math.MinInt64 || n >= float64(uint64(1)<<63) {
+			return 0, fmt.Errorf("%w: %v overflows BIGINT", ErrTypeMismatch, n)
+		}
 		return int64(n), nil
-	case string:
-		if i, err := strconv.ParseInt(n, 10, 64); err == nil {
-			return i, nil
-		}
-		if f, err := strconv.ParseFloat(n, 64); err == nil {
-			return int64(f), nil
-		}
-		return 0, fmt.Errorf("%w: cannot convert %T to BIGINT", ErrTypeMismatch, v)
 	default:
 		return 0, fmt.Errorf("%w: cannot convert %T to BIGINT", ErrTypeMismatch, v)
 	}
@@ -175,8 +176,6 @@ func toInt64(v any) (int64, error) {
 // toFloat32 coerces a numeric any value to float32.
 func toFloat32(v any) (float32, error) {
 	switch n := v.(type) {
-	case int:
-		return float32(n), nil
 	case int32:
 		return float32(n), nil
 	case int64:
@@ -185,11 +184,12 @@ func toFloat32(v any) (float32, error) {
 		return n, nil
 	case float64:
 		return float32(n), nil
-	case string:
-		if f, err := strconv.ParseFloat(n, 32); err == nil {
-			return float32(f), nil
+	case decimalValue:
+		f, err := strconv.ParseFloat(string(n), 32)
+		if err != nil {
+			return 0, fmt.Errorf("%w: cannot convert decimal %q to FLOAT: %w", ErrTypeMismatch, n, err)
 		}
-		return 0, fmt.Errorf("%w: cannot convert %T to FLOAT", ErrTypeMismatch, v)
+		return float32(f), nil
 	default:
 		return 0, fmt.Errorf("%w: cannot convert %T to FLOAT", ErrTypeMismatch, v)
 	}
@@ -198,26 +198,32 @@ func toFloat32(v any) (float32, error) {
 // toFloat64 coerces a numeric any value to float64.
 func toFloat64(v any) (float64, error) {
 	switch n := v.(type) {
-	case int:
-		return float64(n), nil
 	case int32:
 		return float64(n), nil
 	case int64:
 		return float64(n), nil
 	case float32:
-		if f, err := strconv.ParseFloat(strconv.FormatFloat(float64(n), 'g', -1, 32), 64); err == nil {
-			return f, nil
-		}
 		return float64(n), nil
 	case float64:
 		return n, nil
-	case string:
-		if f, err := strconv.ParseFloat(n, 64); err == nil {
-			return f, nil
+	case decimalValue:
+		f, err := strconv.ParseFloat(string(n), 64)
+		if err != nil {
+			return 0, fmt.Errorf("%w: cannot convert decimal %q to numeric: %w", ErrTypeMismatch, n, err)
 		}
-		return 0, fmt.Errorf("%w: cannot convert %T to numeric", ErrTypeMismatch, v)
+		return f, nil
 	default:
 		return 0, fmt.Errorf("%w: cannot convert %T to numeric", ErrTypeMismatch, v)
+	}
+}
+
+// isNumericAny reports whether v is a numeric runtime type.
+func isNumericAny(v any) bool {
+	switch v.(type) {
+	case int32, int64, float32, float64, decimalValue:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -225,20 +231,56 @@ func toFloat64(v any) (float64, error) {
 // Returns -1, 0, or 1 like strings.Compare. Both values must be non-nil;
 // NULL handling is done by the caller.
 func compareValues(a, b any) (int, error) {
+	if _, ok := a.(decimalValue); ok {
+		return compareAsRat(a, b)
+	}
+	if _, ok := b.(decimalValue); ok {
+		return compareAsRat(a, b)
+	}
+
+	if isNumericAny(a) && !isNumericAny(b) {
+		return 0, fmt.Errorf("%w: cannot compare %T with %T", ErrTypeMismatch, a, b)
+	}
+	if isNumericAny(b) && !isNumericAny(a) {
+		return 0, fmt.Errorf("%w: cannot compare %T with %T", ErrTypeMismatch, a, b)
+	}
+
 	switch av := a.(type) {
-	case int:
-		bv, err := toInt64(b)
-		if err != nil {
-			return 0, err
-		}
-		return cmpOrdered(int64(av), bv), nil
 	case int32:
+		if _, ok := b.(float32); ok {
+			bv, err := toFloat64(b)
+			if err != nil {
+				return 0, err
+			}
+			return cmpOrdered(float64(av), bv), nil
+		}
+		if _, ok := b.(float64); ok {
+			bv, err := toFloat64(b)
+			if err != nil {
+				return 0, err
+			}
+			return cmpOrdered(float64(av), bv), nil
+		}
 		bv, err := toInt64(b)
 		if err != nil {
 			return 0, err
 		}
 		return cmpOrdered(int64(av), bv), nil
 	case int64:
+		if _, ok := b.(float32); ok {
+			bv, err := toFloat64(b)
+			if err != nil {
+				return 0, err
+			}
+			return cmpOrdered(float64(av), bv), nil
+		}
+		if _, ok := b.(float64); ok {
+			bv, err := toFloat64(b)
+			if err != nil {
+				return 0, err
+			}
+			return cmpOrdered(float64(av), bv), nil
+		}
 		bv, err := toInt64(b)
 		if err != nil {
 			return 0, err
@@ -257,26 +299,11 @@ func compareValues(a, b any) (int, error) {
 		}
 		return cmpOrdered(av, bv), nil
 	case string:
-		switch bv := b.(type) {
-		case string:
-			return cmpOrdered(av, bv), nil
-		case int, int32, int64:
-			bi, _ := toInt64(bv)
-			ai, err := toInt64(av)
-			if err != nil {
-				return cmpOrdered(av, fmt.Sprintf("%v", bv)), nil
-			}
-			return cmpOrdered(ai, bi), nil
-		case float32, float64:
-			bf, _ := toFloat64(bv)
-			af, err := toFloat64(av)
-			if err != nil {
-				return cmpOrdered(av, fmt.Sprintf("%v", bv)), nil
-			}
-			return cmpOrdered(af, bf), nil
-		default:
+		bv, ok := b.(string)
+		if !ok {
 			return 0, fmt.Errorf("%w: cannot compare string with %T", ErrTypeMismatch, b)
 		}
+		return cmpOrdered(av, bv), nil
 	case bool:
 		bv, ok := b.(bool)
 		if !ok {
@@ -299,6 +326,163 @@ func compareValues(a, b any) (int, error) {
 		}
 	default:
 		return 0, fmt.Errorf("%w: cannot compare %T", ErrTypeMismatch, a)
+	}
+}
+
+// compareAsRat compares two numeric operands as rational numbers using big.Rat.
+func compareAsRat(a, b any) (int, error) {
+	ra, err := toRat(a)
+	if err != nil {
+		return 0, err
+	}
+	rb, err := toRat(b)
+	if err != nil {
+		return 0, err
+	}
+	return ra.Cmp(rb), nil
+}
+
+// toRat converts a numeric value (int32, int64, float32, float64, decimalValue)
+// into a *big.Rat.
+func toRat(v any) (*big.Rat, error) {
+	switch val := v.(type) {
+	case *big.Rat:
+		return new(big.Rat).Set(val), nil
+	case decimalValue:
+		r := new(big.Rat)
+		if _, ok := r.SetString(string(val)); !ok {
+			return nil, fmt.Errorf("%w: invalid decimal %q", ErrTypeMismatch, val)
+		}
+		return r, nil
+	case int32:
+		return new(big.Rat).SetInt64(int64(val)), nil
+	case int64:
+		return new(big.Rat).SetInt64(val), nil
+	case float32:
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("%w: cannot convert %v to big.Rat", ErrTypeMismatch, f)
+		}
+		return new(big.Rat).SetFloat64(f), nil
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return nil, fmt.Errorf("%w: cannot convert %v to big.Rat", ErrTypeMismatch, val)
+		}
+		return new(big.Rat).SetFloat64(val), nil
+	default:
+		return nil, fmt.Errorf("%w: cannot convert %T to big.Rat", ErrTypeMismatch, v)
+	}
+}
+
+// isDecimalAny reports whether v is a decimalValue runtime type.
+func isDecimalAny(v any) bool {
+	_, ok := v.(decimalValue)
+	return ok
+}
+
+// maxDecimalPrec is the maximum scale allowed for decimal formatting to prevent
+// unbounded memory allocation.
+const maxDecimalPrec = 10000
+
+// ratToDecimal converts a *big.Rat into a decimalValue string representation,
+// preserving exact precision for terminating decimals and formatting non-terminating
+// decimals with at least 30 decimal places beyond leading zeros.
+// Returns ErrNumericOverflow if the required precision exceeds maxDecimalPrec
+// or if a non-zero value rounds to zero.
+func ratToDecimal(r *big.Rat) (decimalValue, error) {
+	if r.Sign() == 0 {
+		return "0", nil
+	}
+
+	denom := new(big.Int).Set(r.Denom())
+	scale2 := int(denom.TrailingZeroBits())
+	denom.Rsh(denom, uint(scale2))
+
+	five := big.NewInt(5)
+	rem := new(big.Int)
+	scale5 := 0
+	for denom.Sign() > 0 {
+		d, m := new(big.Int).DivMod(denom, five, rem)
+		if m.Sign() != 0 {
+			break
+		}
+		denom = d
+		scale5++
+	}
+
+	prec := 0
+	if denom.Cmp(big.NewInt(1)) == 0 {
+		// Terminating decimal: exact scale is max(scale2, scale5).
+		prec = scale2
+		if scale5 > prec {
+			prec = scale5
+		}
+	} else {
+		// Non-terminating decimal: format with at least 30 places beyond leading zeros.
+		prec = 30
+		scale := scale2
+		if scale5 > scale {
+			scale = scale5
+		}
+		if scale > 0 {
+			prec = scale + 30
+		}
+	}
+
+	if prec > maxDecimalPrec {
+		return "", ErrNumericOverflow
+	}
+
+	s := r.FloatString(prec)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	if s == "-0" || s == "" {
+		s = "0"
+	}
+	if r.Sign() != 0 && s == "0" {
+		return "", ErrNumericOverflow
+	}
+	return decimalValue(s), nil
+}
+
+// coerceRatResult converts a big.Rat result to the target DataTypeKind.
+// Returns ErrNumericOverflow if an integer or float target overflows.
+func coerceRatResult(r *big.Rat, kind ast.DataTypeKind) (any, error) {
+	switch kind {
+	case ast.TypeDecimal:
+		return ratToDecimal(r)
+	case ast.TypeInt:
+		intPart := new(big.Int).Quo(r.Num(), r.Denom())
+		if !intPart.IsInt64() {
+			return nil, ErrNumericOverflow
+		}
+		val := intPart.Int64()
+		if val < math.MinInt32 || val > math.MaxInt32 {
+			return nil, ErrNumericOverflow
+		}
+		return int32(val), nil
+	case ast.TypeBigInt:
+		intPart := new(big.Int).Quo(r.Num(), r.Denom())
+		if !intPart.IsInt64() {
+			return nil, ErrNumericOverflow
+		}
+		return intPart.Int64(), nil
+	case ast.TypeFloat:
+		f, _ := r.Float64()
+		if math.IsInf(f, 0) || math.Abs(f) > math.MaxFloat32 {
+			return nil, ErrNumericOverflow
+		}
+		return float32(f), nil
+	case ast.TypeDouble:
+		f, _ := r.Float64()
+		if math.IsInf(f, 0) {
+			return nil, ErrNumericOverflow
+		}
+		return f, nil
+	default:
+		return ratToDecimal(r)
 	}
 }
 
@@ -342,12 +526,21 @@ func anyToPKValue(v any, typ ast.DataTypeKind) (any, error) {
 	case ast.TypeDouble:
 		f, err := toFloat64(v)
 		return f, err
-	case ast.TypeVarchar, ast.TypeText, ast.TypeDecimal:
+	case ast.TypeVarchar, ast.TypeText:
 		s, ok := v.(string)
 		if !ok {
 			return nil, fmt.Errorf("%w: cannot convert %T to string for PK", ErrTypeMismatch, v)
 		}
 		return s, nil
+	case ast.TypeDecimal:
+		switch s := v.(type) {
+		case decimalValue:
+			return string(s), nil
+		case string:
+			return s, nil
+		default:
+			return nil, fmt.Errorf("%w: cannot convert %T to string for PK", ErrTypeMismatch, v)
+		}
 	case ast.TypeBoolean:
 		b, ok := v.(bool)
 		if !ok {
@@ -401,10 +594,11 @@ func encodeSequenceValue(seq uint64) []byte {
 }
 
 // decodeSequenceValue deserializes a uint64 sequence counter from 8
-// big-endian bytes read from the sequence key.
-func decodeSequenceValue(data []byte) uint64 {
+// big-endian bytes read from the sequence key. Returns an error if the
+// data is malformed (fewer than 8 bytes).
+func decodeSequenceValue(data []byte) (uint64, error) {
 	if len(data) < 8 {
-		return 0
+		return 0, fmt.Errorf("executor: bad sequence data: expected at least 8 bytes, got %d", len(data))
 	}
-	return binary.BigEndian.Uint64(data)
+	return binary.BigEndian.Uint64(data), nil
 }

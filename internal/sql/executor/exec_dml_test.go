@@ -2,6 +2,9 @@ package executor
 
 import (
 	"context"
+	"errors"
+	"math"
+	"sync"
 	"testing"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
@@ -165,6 +168,66 @@ func TestReadSequence(t *testing.T) {
 	}
 	if seq != 1 {
 		t.Errorf("expected sequence 1, got %d", seq)
+	}
+}
+
+func TestConcurrentSnowflakeInsertsAllocateUniqueSequences(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "testdb"})
+
+	meta := &catalog.TableMeta{
+		Database:       "testdb",
+		Name:           "concurrent_seq",
+		HasSnowflakeID: true,
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeBigInt, PrimaryKey: true},
+			{Name: "val", Type: ast.TypeInt},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "testdb", Table: meta.Name, Schema: meta})
+
+	plans := []*planner.InsertPlan{
+		{
+			Database: "testdb",
+			Table:    meta.Name,
+			Schema:   meta,
+			Columns:  []planner.ResolvedColumn{{Database: "testdb", Table: meta.Name, Name: "val", Index: 1, Type: ast.TypeInt}},
+			Rows:     [][]planner.ResolvedExpr{{&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1}}},
+		},
+		{
+			Database: "testdb",
+			Table:    meta.Name,
+			Schema:   meta,
+			Columns:  []planner.ResolvedColumn{{Database: "testdb", Table: meta.Name, Name: "val", Index: 1, Type: ast.TypeInt}},
+			Rows:     [][]planner.ResolvedExpr{{&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2}}},
+		},
+	}
+
+	var waitGroup sync.WaitGroup
+	errs := make(chan error, len(plans))
+	for _, plan := range plans {
+		waitGroup.Add(1)
+		go func(plan *planner.InsertPlan) {
+			defer waitGroup.Done()
+			_, err := exec.Execute(context.Background(), plan)
+			errs <- err
+		}(plan)
+	}
+	waitGroup.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent insert failed: %v", err)
+		}
+	}
+
+	seq, err := exec.readSequence(context.Background(), "testdb", meta.Name)
+	if err != nil {
+		t.Fatalf("readSequence failed: %v", err)
+	}
+	if seq != 2 {
+		t.Fatalf("expected sequence 2 after concurrent inserts, got %d", seq)
 	}
 }
 
@@ -373,6 +436,45 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+func TestUpdatePrimaryKeyCollision(t *testing.T) {
+	exec := setupUsersTable(t)
+	cols := buildResolvedColumns()
+	schema := testTableMeta()
+	mustExec(t, exec, &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "users",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Alice"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "a@test.com"},
+				&planner.ResolvedBoolLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBoolean}, Value: true},
+			},
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Bob"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "b@test.com"},
+				&planner.ResolvedBoolLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBoolean}, Value: false},
+			},
+		},
+	})
+
+	_, err := exec.Execute(context.Background(), &planner.UpdatePlan{
+		Database: "testdb",
+		Table:    "users",
+		Schema:   schema,
+		Assignments: []planner.Assignment{{
+			Column: cols[0],
+			Value:  &planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2},
+		}},
+	})
+	if !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("UPDATE primary-key collision error = %v, want ErrDuplicateKey", err)
+	}
+}
+
 func TestDelete(t *testing.T) {
 	exec := setupUsersTable(t)
 	cols := buildResolvedColumns()
@@ -470,6 +572,83 @@ func TestDuplicateKeyError(t *testing.T) {
 	}
 }
 
+func TestDuplicateKeyWithinInsert(t *testing.T) {
+	exec := setupUsersTable(t)
+	cols := buildResolvedColumns()
+	schema := testTableMeta()
+	plan := &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "users",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Alice"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "a@test.com"},
+				&planner.ResolvedBoolLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBoolean}, Value: true},
+			},
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Bob"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "b@test.com"},
+				&planner.ResolvedBoolLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBoolean}, Value: true},
+			},
+		},
+	}
+
+	_, err := exec.Execute(context.Background(), plan)
+	if !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("duplicate key within insert error = %v, want ErrDuplicateKey", err)
+	}
+}
+
+func TestConcurrentDuplicateKeyError(t *testing.T) {
+	exec := setupUsersTable(t)
+	cols := buildResolvedColumns()
+	schema := testTableMeta()
+	insertPlan := &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "users",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{{
+			&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+			&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Alice"},
+			&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "a@test.com"},
+			&planner.ResolvedBoolLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBoolean}, Value: true},
+		}},
+	}
+
+	var waitGroup sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			_, err := exec.Execute(context.Background(), insertPlan)
+			errs <- err
+		}()
+	}
+	waitGroup.Wait()
+	close(errs)
+
+	successes, duplicates := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrDuplicateKey):
+			duplicates++
+		default:
+			t.Fatalf("concurrent insert returned unexpected error: %v", err)
+		}
+	}
+	if successes != 1 || duplicates != 1 {
+		t.Fatalf("concurrent inserts produced %d successes and %d duplicate errors, want 1 each", successes, duplicates)
+	}
+}
+
 func TestNotNullViolation(t *testing.T) {
 	exec := setupUsersTable(t)
 	cols := buildResolvedColumns()
@@ -492,5 +671,242 @@ func TestNotNullViolation(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected NOT NULL violation error")
+	}
+}
+
+func TestOmittedNotNullColumnViolation(t *testing.T) {
+	exec := setupUsersTable(t)
+	schema := testTableMeta()
+	columns := buildResolvedColumns()
+	_, err := exec.Execute(context.Background(), &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "users",
+		Schema:   schema,
+		Columns:  columns[:3], // Omit the NOT NULL active column "active".
+		Rows: [][]planner.ResolvedExpr{{
+			&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+			&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Alice"},
+			&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "a@test.com"},
+		}},
+	})
+	if !errors.Is(err, ErrNotNullViolation) {
+		t.Fatalf("omitted NOT NULL column error = %v, want ErrNotNullViolation", err)
+	}
+}
+
+func TestVarcharUnicodeLength(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "testdb"})
+
+	schema := &catalog.TableMeta{
+		Database: "testdb",
+		Name:     "unicodetest",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true},
+			{Name: "val", Type: ast.TypeVarchar, VarcharLen: intPtr(3)},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "testdb", Table: "unicodetest", Schema: schema})
+
+	cols := []planner.ResolvedColumn{
+		{Name: "id", Type: ast.TypeInt, Index: 0},
+		{Name: "val", Type: ast.TypeVarchar, Index: 1, VarcharLen: intPtr(3)},
+	}
+
+	// "世界" has 2 runes (6 bytes). Since max varchar len is 3, this MUST succeed.
+	mustExec(t, exec, &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "unicodetest",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "世界"},
+			},
+		},
+	})
+
+	// "世界你好" has 4 runes (12 bytes). Since max varchar len is 3, this MUST fail with ErrVarcharTooLong.
+	_, err := exec.Execute(context.Background(), &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "unicodetest",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "世界你好"},
+			},
+		},
+	})
+	if !errors.Is(err, ErrVarcharTooLong) {
+		t.Fatalf("expected ErrVarcharTooLong, got %v", err)
+	}
+}
+
+func TestUpdateIntegerArithmeticOverflow(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "testdb"})
+
+	schema := &catalog.TableMeta{
+		Database: "testdb",
+		Name:     "overflow_test",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true},
+			{Name: "int_col", Type: ast.TypeInt},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "testdb", Table: "overflow_test", Schema: schema})
+
+	cols := []planner.ResolvedColumn{
+		{Name: "id", Type: ast.TypeInt, Index: 0},
+		{Name: "int_col", Type: ast.TypeInt, Index: 1},
+	}
+
+	mustExec(t, exec, &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "overflow_test",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: math.MaxInt32},
+			},
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2},
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: math.MinInt32},
+			},
+		},
+	})
+
+	// UPDATE overflow_test SET int_col = int_col + 1 WHERE id = 1 -> must return ErrNumericOverflow
+	_, err := exec.Execute(context.Background(), &planner.UpdatePlan{
+		Database: "testdb",
+		Table:    "overflow_test",
+		Schema:   schema,
+		Assignments: []planner.Assignment{
+			{
+				Column: cols[1],
+				Value: &planner.ResolvedBinaryExpr{
+					ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt},
+					Left:             &planner.ResolvedColumnRef{Column: cols[1]},
+					Op:               planner.OpAdd,
+					Right:            &planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				},
+			},
+		},
+		Where: &planner.ResolvedComparison{
+			Left:  &planner.ResolvedColumnRef{Column: cols[0]},
+			Op:    planner.OpEq,
+			Right: &planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+		},
+	})
+	if !errors.Is(err, ErrNumericOverflow) {
+		t.Fatalf("expected ErrNumericOverflow on int32 addition overflow, got %v", err)
+	}
+
+	// UPDATE overflow_test SET int_col = -int_col WHERE id = 2 -> must return ErrNumericOverflow
+	_, err = exec.Execute(context.Background(), &planner.UpdatePlan{
+		Database: "testdb",
+		Table:    "overflow_test",
+		Schema:   schema,
+		Assignments: []planner.Assignment{
+			{
+				Column: cols[1],
+				Value: &planner.ResolvedUnaryExpr{
+					ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt},
+					Op:               planner.OpSub,
+					Operand:          &planner.ResolvedColumnRef{Column: cols[1]},
+				},
+			},
+		},
+		Where: &planner.ResolvedComparison{
+			Left:  &planner.ResolvedColumnRef{Column: cols[0]},
+			Op:    planner.OpEq,
+			Right: &planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 2},
+		},
+	})
+	if !errors.Is(err, ErrNumericOverflow) {
+		t.Fatalf("expected ErrNumericOverflow on int32 negation overflow, got %v", err)
+	}
+}
+
+func TestInsertOmittedColumnDefault(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "testdb"})
+
+	defaultAge := "25"
+	defaultRole := "member"
+	schema := &catalog.TableMeta{
+		Database: "testdb",
+		Name:     "default_test",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true},
+			{Name: "name", Type: ast.TypeVarchar},
+			{Name: "age", Type: ast.TypeInt, NotNull: true, DefaultValue: &defaultAge},
+			{Name: "role", Type: ast.TypeVarchar, DefaultValue: &defaultRole},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "testdb", Table: "default_test", Schema: schema})
+
+	cols := []planner.ResolvedColumn{
+		{Name: "id", Type: ast.TypeInt, Index: 0},
+		{Name: "name", Type: ast.TypeVarchar, Index: 1},
+	}
+	mustExec(t, exec, &planner.InsertPlan{
+		Database: "testdb",
+		Table:    "default_test",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeVarchar}, Value: "Alice"},
+			},
+		},
+	})
+
+	resolvedTable := &planner.ResolvedTable{
+		Database: "testdb",
+		Table:    "default_test",
+		Binding:  "default_test",
+		Schema:   schema,
+	}
+	allCols := []planner.ResolvedColumn{
+		{Name: "id", Type: ast.TypeInt, Index: 0},
+		{Name: "name", Type: ast.TypeVarchar, Index: 1},
+		{Name: "age", Type: ast.TypeInt, Index: 2},
+		{Name: "role", Type: ast.TypeVarchar, Index: 3},
+	}
+	res := mustExec(t, exec, &planner.QueryPlan{
+		Root: &planner.ProjectNode{
+			Input: &planner.ScanNode{Table: resolvedTable},
+			Items: []planner.ProjectItem{
+				{Expr: &planner.ResolvedColumnRef{Column: allCols[0]}, Alias: "id"},
+				{Expr: &planner.ResolvedColumnRef{Column: allCols[1]}, Alias: "name"},
+				{Expr: &planner.ResolvedColumnRef{Column: allCols[2]}, Alias: "age"},
+				{Expr: &planner.ResolvedColumnRef{Column: allCols[3]}, Alias: "role"},
+			},
+		},
+		Columns: []planner.OutputColumn{
+			{Name: "id", Type: ast.TypeInt},
+			{Name: "name", Type: ast.TypeVarchar},
+			{Name: "age", Type: ast.TypeInt},
+			{Name: "role", Type: ast.TypeVarchar},
+		},
+	})
+	if len(res.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(res.Rows))
+	}
+	if res.Rows[0][2] != int32(25) {
+		t.Errorf("expected default age 25, got %v (%T)", res.Rows[0][2], res.Rows[0][2])
+	}
+	if res.Rows[0][3] != "member" {
+		t.Errorf("expected default role 'member', got %v (%T)", res.Rows[0][3], res.Rows[0][3])
 	}
 }
