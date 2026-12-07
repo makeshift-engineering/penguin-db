@@ -27,6 +27,33 @@ func (u *UseDatabaseStmt) Validate() error {
 	return nil
 }
 
+// ShowDatabasesStmt represents: SHOW DATABASES.
+type ShowDatabasesStmt struct {
+	StmtBase
+}
+
+func (s *ShowDatabasesStmt) Validate() error { return nil }
+
+// ShowTablesStmt represents: SHOW TABLES.
+type ShowTablesStmt struct {
+	StmtBase
+}
+
+func (s *ShowTablesStmt) Validate() error { return nil }
+
+// DescribeTableStmt represents: DESCRIBE [TABLE] Table (or DESC [TABLE] Table).
+type DescribeTableStmt struct {
+	StmtBase
+	Table *Identifier
+}
+
+func (d *DescribeTableStmt) Validate() error {
+	if d.Table == nil {
+		return ErrNilIdentifier
+	}
+	return d.Table.Validate()
+}
+
 // DropDatabaseStmt represents: DROP DATABASE [IF EXISTS] Name.
 type DropDatabaseStmt struct {
 	StmtBase

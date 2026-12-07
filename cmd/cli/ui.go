@@ -238,7 +238,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 
 				case "\\d", "\\dt":
-					val = "SELECT table_name FROM information_schema.tables;"
+					val = "SHOW TABLES;"
+					trimmed = val
+
+				case "\\l", "\\databases":
+					val = "SHOW DATABASES;"
 					trimmed = val
 
 				case "\\history":
@@ -249,6 +253,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				default:
 					switch {
+					case strings.HasPrefix(lower, "\\d "):
+						tbl := strings.TrimSpace(trimmed[len("\\d "):])
+						if tbl != "" {
+							val = fmt.Sprintf("DESCRIBE %s;", tbl)
+							trimmed = val
+						}
 					case strings.HasPrefix(lower, "\\c "):
 						parts := strings.Fields(trimmed)
 						if len(parts) >= 2 {

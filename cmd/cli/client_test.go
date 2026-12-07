@@ -225,3 +225,43 @@ func TestNewPGClientDefaults(t *testing.T) {
 		t.Fatalf("addr = %q", got)
 	}
 }
+
+func TestParseErrorResponse_RichFields(t *testing.T) {
+	var payload bytes.Buffer
+	writeField := func(tag byte, val string) {
+		payload.WriteByte(tag)
+		payload.WriteString(val)
+		payload.WriteByte(0)
+	}
+	writeField('S', "ERROR")
+	writeField('C', "42601")
+	writeField('M', `1:8: [E2001] Syntax Error: expected IDENTIFIER`)
+	writeField('D', "  SELECT 42abc FROM users;\n         ^^")
+	writeField('H', "check identifier syntax")
+	writeField('P', "8")
+	payload.WriteByte(0)
+
+	c := NewPGClient("127.0.0.1", 5433, "", "")
+	pgErr := c.parseErrorResponse(payload.Bytes())
+	if pgErr == nil {
+		t.Fatal("expected non-nil *PGError")
+	}
+	if pgErr.Severity != "ERROR" {
+		t.Errorf("Severity = %q, want ERROR", pgErr.Severity)
+	}
+	if pgErr.Code != "42601" {
+		t.Errorf("Code = %q, want 42601", pgErr.Code)
+	}
+	if pgErr.Message != `1:8: [E2001] Syntax Error: expected IDENTIFIER` {
+		t.Errorf("Message = %q", pgErr.Message)
+	}
+	if pgErr.Detail != "  SELECT 42abc FROM users;\n         ^^" {
+		t.Errorf("Detail = %q", pgErr.Detail)
+	}
+	if pgErr.Hint != "check identifier syntax" {
+		t.Errorf("Hint = %q", pgErr.Hint)
+	}
+	if pgErr.Position != 8 {
+		t.Errorf("Position = %d, want 8", pgErr.Position)
+	}
+}

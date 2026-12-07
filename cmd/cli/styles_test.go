@@ -137,16 +137,44 @@ func TestFormatResultTableStripsEscapes(t *testing.T) {
 func TestPanelsFitNarrowTerminals(t *testing.T) {
 	history := []string{strings.Repeat("SELECT * FROM very_long_table_name ", 5) + ";"}
 	for _, width := range []int{24, 30, 40, 50, 60, 80, 120} {
+		pgErr := &PGError{
+			Severity: "ERROR",
+			Code:     "42601",
+			Message:  strings.Repeat("bad ", 20),
+			Detail:   "  SELECT very_long_column_name_here FROM very_long_table_name_here;\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+			Hint:     "check your query syntax",
+			Position: 8,
+		}
 		panels := map[string]string{
-			"banner":  RenderBanner("127.0.0.1", 5433, "testdb", width),
-			"history": FormatHistory(history, width),
-			"help":    FormatHelpPanel(width),
-			"error":   FormatErrorBox(strings.Repeat("bad ", 40), width),
+			"banner":   RenderBanner("127.0.0.1", 5433, "testdb", width),
+			"history":  FormatHistory(history, width),
+			"help":     FormatHelpPanel(width),
+			"error":    FormatErrorBox(strings.Repeat("bad ", 40), width),
+			"pg_error": FormatPGErrorBox(pgErr, width),
 		}
 		for name, out := range panels {
 			if got := lipgloss.Width(out); got > width {
 				t.Errorf("%s at width %d renders %d columns wide", name, width, got)
 			}
+		}
+	}
+}
+
+func TestFormatResultTable_RichPGError(t *testing.T) {
+	res := &QueryResult{
+		Error: &PGError{
+			Severity: "ERROR",
+			Code:     "42703",
+			Message:  `1:8: [E3006] Semantic Error: column "missing" does not exist`,
+			Detail:   "  SELECT missing FROM users;\n         ^^^^^^^\n... and 1 more error(s)",
+			Hint:     "verify column name",
+			Position: 8,
+		},
+	}
+	out := FormatResultTable(res, 100)
+	for _, want := range []string{"ERROR", "SQLSTATE 42703", "pos 8", "[E3006]", "SELECT missing FROM users;", "^^^^^^^", "... and 1 more error(s)", "Hint:", "verify column name"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in rendered error box:\n%s", want, out)
 		}
 	}
 }

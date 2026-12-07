@@ -274,3 +274,72 @@ func TestRenameTable(t *testing.T) {
 		t.Error("old table prefix still has keys in KV store")
 	}
 }
+
+func TestShowDatabasesAndTables(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "beta"})
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "alpha"})
+
+	mustExec(t, exec, &planner.CreateTablePlan{
+		Database: "alpha",
+		Table:    "users",
+		Schema:   &catalog.TableMeta{Database: "alpha", Name: "users", Columns: []catalog.ColumnMeta{{Name: "id", Type: ast.TypeInt, PrimaryKey: true}}, PrimaryKey: []string{"id"}},
+	})
+	mustExec(t, exec, &planner.CreateTablePlan{
+		Database: "alpha",
+		Table:    "departments",
+		Schema:   &catalog.TableMeta{Database: "alpha", Name: "departments", Columns: []catalog.ColumnMeta{{Name: "id", Type: ast.TypeInt, PrimaryKey: true}}, PrimaryKey: []string{"id"}},
+	})
+
+	dbRes := mustExec(t, exec, &planner.ShowDatabasesPlan{})
+	if dbRes.Type != ResultQuery || len(dbRes.Columns) != 1 || dbRes.Columns[0].Name != "Database" {
+		t.Fatalf("unexpected ShowDatabases header: %+v", dbRes)
+	}
+	if len(dbRes.Rows) != 2 || dbRes.Rows[0][0] != "alpha" || dbRes.Rows[1][0] != "beta" {
+		t.Fatalf("unexpected ShowDatabases rows: %+v", dbRes.Rows)
+	}
+
+	tblRes := mustExec(t, exec, &planner.ShowTablesPlan{Database: "alpha"})
+	if tblRes.Type != ResultQuery || len(tblRes.Columns) != 1 || tblRes.Columns[0].Name != "Tables_in_alpha" {
+		t.Fatalf("unexpected ShowTables header: %+v", tblRes)
+	}
+	if len(tblRes.Rows) != 2 || tblRes.Rows[0][0] != "departments" || tblRes.Rows[1][0] != "users" {
+		t.Fatalf("unexpected ShowTables rows: %+v", tblRes.Rows)
+	}
+}
+
+func TestDescribeTable(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "shop"})
+
+	v50 := 50
+	defRole := "member"
+	schema := &catalog.TableMeta{
+		Database: "shop",
+		Name:     "users",
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt, PrimaryKey: true, NotNull: true},
+			{Name: "name", Type: ast.TypeVarchar, VarcharLen: &v50, Unique: true},
+			{Name: "role", Type: ast.TypeText, DefaultValue: &defRole},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "shop", Table: "users", Schema: schema})
+
+	res := mustExec(t, exec, &planner.DescribeTablePlan{Database: "shop", Table: "users", Schema: schema})
+	if res.Type != ResultQuery || len(res.Columns) != 6 {
+		t.Fatalf("unexpected DescribeTable header: %+v", res)
+	}
+	if len(res.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(res.Rows))
+	}
+	if res.Rows[0][0] != "id" || res.Rows[0][1] != "INT" || res.Rows[0][2] != "NO" || res.Rows[0][3] != "PRI" || res.Rows[0][4] != nil {
+		t.Errorf("unexpected row 0: %+v", res.Rows[0])
+	}
+	if res.Rows[1][0] != "name" || res.Rows[1][1] != "VARCHAR(50)" || res.Rows[1][2] != "YES" || res.Rows[1][3] != "UNI" {
+		t.Errorf("unexpected row 1: %+v", res.Rows[1])
+	}
+	if res.Rows[2][0] != "role" || res.Rows[2][1] != "TEXT" || res.Rows[2][4] != "member" {
+		t.Errorf("unexpected row 2: %+v", res.Rows[2])
+	}
+}

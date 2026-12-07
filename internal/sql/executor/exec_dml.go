@@ -250,9 +250,12 @@ func (e *Executor) execUpdate(ctx context.Context, plan *planner.UpdatePlan) (*R
 			return nil, wrapOp(err, "encoding updated row")
 		}
 
-		newKey, err := e.buildRowKey(plan.Database, plan.Table, colValues, schema, activeColumns, pkTypes)
-		if err != nil {
-			return nil, err
+		newKey := pair.key
+		if !schema.HasSnowflakeID {
+			newKey, err = e.buildRowKey(plan.Database, plan.Table, colValues, schema, activeColumns, pkTypes)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		candidates = append(candidates, updateCandidate{oldKey: pair.key, newKey: newKey, value: newEncoded})
@@ -453,9 +456,15 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 		colValues[col.Index] = cv
 	}
 
+	var snowflakeID int64
 	if schema.HasSnowflakeID {
 		*nextSeq++
-		colValues[0] = codec.BigIntValue(int64(*nextSeq))
+		snowflakeID = int64(*nextSeq)
+		// If the schema has a synthetic BIGINT "id" column at index 0 that wasn't
+		// supplied by the INSERT (e.g. unit-test schemas), populate it.
+		if len(activeColumns) > 0 && activeColumns[0].Name == "id" && activeColumns[0].Type == ast.TypeBigInt && colValues[0].Type == 0 && colValues[0].Raw == nil && !colValues[0].IsNull {
+			colValues[0] = codec.BigIntValue(snowflakeID)
+		}
 	}
 
 	for i := range colValues {
@@ -474,9 +483,6 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 				colValues[i] = codec.NullValue(activeColumns[i].Type)
 			}
 		}
-		if schema.HasSnowflakeID && i == 0 {
-			continue
-		}
 		value, err := columnValueToAny(colValues[i])
 		if err != nil {
 			return kv.Op{}, wrapOp(err, "reading column %q", activeColumns[i].Name)
@@ -492,9 +498,21 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 		return kv.Op{}, wrapOp(err, "encoding row")
 	}
 
-	rowKey, err := e.buildRowKey(db, table, colValues, schema, activeColumns, pkTypes)
-	if err != nil {
-		return kv.Op{}, err
+	var rowKey []byte
+	if schema.HasSnowflakeID {
+		pkBytes, err := encoding.EncodePK([]ast.DataTypeKind{ast.TypeBigInt}, []any{snowflakeID})
+		if err != nil {
+			return kv.Op{}, wrapOp(err, "encoding PK")
+		}
+		rowKey, err = encoding.EncodeRowKey(db, table, pkBytes)
+		if err != nil {
+			return kv.Op{}, wrapOp(err, "encoding row key")
+		}
+	} else {
+		rowKey, err = e.buildRowKey(db, table, colValues, schema, activeColumns, pkTypes)
+		if err != nil {
+			return kv.Op{}, err
+		}
 	}
 
 	_, err = e.kv.Get(ctx, rowKey)

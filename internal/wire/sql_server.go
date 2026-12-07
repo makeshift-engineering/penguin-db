@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"strings"
@@ -454,7 +455,11 @@ func (s *Server) executeQuery(ctx context.Context, cc *clientConn, session *Sess
 
 		result, err := s.exec.Execute(ctx, plan)
 		if err != nil {
-			_ = cc.send(encodeRichErrorResponse(execErrToWireError(err)))
+			we := execErrToWireError(err)
+			if we.Code == "XX000" {
+				log.Printf("internal error executing query: %v", err)
+			}
+			_ = cc.send(encodeRichErrorResponse(we))
 			return
 		}
 

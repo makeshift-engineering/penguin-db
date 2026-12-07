@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -87,6 +88,12 @@ var (
 			Foreground(ColorWhite).
 			Background(ColorError).
 			Padding(0, 1)
+
+	StyleWarningTitle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(ColorSurface).
+				Background(ColorWarning).
+				Padding(0, 1)
 
 	StyleErrorBox = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -235,6 +242,10 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	}
 
 	if res.Error != nil {
+		var pgErr *PGError
+		if errors.As(res.Error, &pgErr) && pgErr != nil {
+			return FormatPGErrorBox(pgErr, availWidth)
+		}
 		return FormatErrorBox(res.Error.Error(), availWidth)
 	}
 
@@ -517,6 +528,108 @@ func FormatErrorBox(errText string, availWidth int) string {
 	return StyleErrorBox.Render(content)
 }
 
+// isCaretLine reports whether line is a diagnostic caret underline (spaces/tabs
+// followed by one or more '^' characters).
+func isCaretLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if r != '^' {
+			return false
+		}
+	}
+	return true
+}
+
+// FormatPGErrorBox renders a structured PostgreSQL ErrorResponse with severity
+// badge, SQLSTATE, position, primary message, highlighted source snippet with
+// caret underline, and optional hint, using the CLI's theme palette.
+func FormatPGErrorBox(pgErr *PGError, availWidth int) string {
+	if pgErr == nil {
+		return ""
+	}
+
+	severity := strings.ToUpper(strings.TrimSpace(sanitizeLine(pgErr.Severity)))
+	if severity == "" {
+		severity = "ERROR"
+	}
+
+	isWarn := severity == "WARNING" || severity == "NOTICE"
+	accent := ColorError
+	titleStyle := StyleErrorTitle
+	boxStyle := StyleErrorBox
+	if isWarn {
+		accent = ColorWarning
+		titleStyle = StyleWarningTitle
+		boxStyle = StyleWarningBox
+	}
+
+	// Header: [SEVERITY] SQLSTATE <code> · pos <N>
+	var headerParts []string
+	headerParts = append(headerParts, titleStyle.Render(severity))
+	if pgErr.Code != "" {
+		headerParts = append(headerParts, StyleMuted.Render("SQLSTATE "+sanitizeLine(pgErr.Code)))
+	}
+	if pgErr.Position > 0 {
+		headerParts = append(headerParts, StyleMuted.Render(fmt.Sprintf("pos %d", pgErr.Position)))
+	}
+	contentWidth := panelContentWidth(availWidth, 0)
+	header := strings.Join(headerParts, "  ")
+	if contentWidth > 0 {
+		header = lipgloss.NewStyle().Width(contentWidth).Render(header)
+	}
+
+	// Primary diagnostic message
+	msgStyle := lipgloss.NewStyle().Foreground(accent)
+	if contentWidth > 0 {
+		msgStyle = msgStyle.Width(contentWidth)
+	}
+
+	var sections []string
+	sections = append(sections, header)
+	if pgErr.Message != "" {
+		sections = append(sections, msgStyle.Render(sanitizeText(pgErr.Message)))
+	}
+
+	// Source snippet and caret underline (from Diagnostic.Snippet())
+	if pgErr.Detail != "" {
+		detailLines := strings.Split(sanitizeText(pgErr.Detail), "\n")
+		codeStyle := lipgloss.NewStyle().Foreground(ColorText)
+		caretStyle := lipgloss.NewStyle().Bold(true).Foreground(accent)
+		moreStyle := StyleMuted.Italic(true)
+
+		var rendered []string
+		for _, line := range detailLines {
+			if contentWidth > 0 && lipgloss.Width(line) > contentWidth {
+				line = truncateCell(line, contentWidth)
+			}
+			switch {
+			case isCaretLine(line):
+				rendered = append(rendered, caretStyle.Render(line))
+			case strings.HasPrefix(strings.TrimSpace(line), "... and "):
+				rendered = append(rendered, moreStyle.Render(line))
+			default:
+				rendered = append(rendered, codeStyle.Render(line))
+			}
+		}
+		sections = append(sections, strings.Join(rendered, "\n"))
+	}
+
+	// Optional remediation hint
+	if pgErr.Hint != "" {
+		hintStyle := lipgloss.NewStyle().Foreground(ColorText)
+		if contentWidth > 0 {
+			hintStyle = hintStyle.Width(contentWidth)
+		}
+		hintText := StyleWarningText.Render("Hint:") + " " + sanitizeText(pgErr.Hint)
+		sections = append(sections, hintStyle.Render(hintText))
+	}
+
+	return boxStyle.Render(strings.Join(sections, "\n\n"))
+}
+
 // FormatConfirmBox renders the "are you sure?" panel shown before a destructive
 // statement runs. availWidth wraps the embedded SQL so long statements don't
 // overflow the terminal.
@@ -583,9 +696,13 @@ func FormatHelpPanel(availWidth int) string {
 		{"UPDATE tbl SET col = val WHERE cond;", "Modify column values of matching rows"},
 		{"DELETE FROM tbl WHERE cond;", "Delete matching row tuples from table"},
 		{"CREATE DATABASE db_name; / USE db_name;", "Create or switch active target database"},
+		{"SHOW DATABASES; / SHOW TABLES;", "List databases or tables in active database"},
+		{"DESCRIBE tbl; / DESC tbl;", "Inspect columns, types, keys, and defaults"},
 		{"CREATE TABLE tbl (id INT PRIMARY KEY, name VARCHAR(50));", "Create new database table schema"},
 		{"DROP TABLE tbl; / DROP DATABASE db_name;", "Drop table or database entity"},
-		{"\\d or \\dt", "Shortcut: list all tables in active catalog"},
+		{"\\d or \\dt", "Shortcut: list all tables in active database"},
+		{"\\d tbl", "Shortcut: describe table schema"},
+		{"\\l or \\databases", "Shortcut: list all databases"},
 		{"\\c db_name", "Shortcut: switch active working database"},
 		{"\\history", "Shortcut: list previously executed statements"},
 		{"\\export file.csv", "Shortcut: export the last result set to CSV"},

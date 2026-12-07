@@ -14,13 +14,14 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 
 <manipulation_statement> ::= <db_manipulation_statement> | <table_manipulation_statement> | <data_manipulation_statement>
 
-<db_manipulation_statement>    ::= <create_db_statement> | <use_db_statement> | <drop_db_statement>
-<table_manipulation_statement> ::= <create_table_statement> | <alter_table_statement> | <drop_table_statement>
+<db_manipulation_statement>    ::= <create_db_statement> | <use_db_statement> | <drop_db_statement> | <show_databases_statement>
+<table_manipulation_statement> ::= <create_table_statement> | <alter_table_statement> | <drop_table_statement> | <show_tables_statement> | <describe_table_statement>
 <data_manipulation_statement>  ::= <insert_statement> | <select_statement> | <update_statement> | <delete_statement>
 
 <create_db_statement> ::= <keyword_create> <keyword_database> <identifier> | <keyword_create> <keyword_database> <keyword_if> <keyword_not> <keyword_exists> <identifier>
 <use_db_statement>    ::= <keyword_use> <identifier>
-<drop_db_statement>   ::= <keyword_drop> <keyword_database> <identifier> | <keyword_drop> <keyword_database> <keyword_if> <keyword_exists> <identifier>
+<drop_db_statement>        ::= <keyword_drop> <keyword_database> <identifier> | <keyword_drop> <keyword_database> <keyword_if> <keyword_exists> <identifier>
+<show_databases_statement> ::= <keyword_show> "DATABASES"
 
 <create_table_statement> ::= <keyword_create> <keyword_table> <qualified_identifier> <symbol_lparen> <column_definitions> <symbol_rparen>
                            | <keyword_create> <keyword_table> <keyword_if> <keyword_not> <keyword_exists> <qualified_identifier> <symbol_lparen> <column_definitions> <symbol_rparen>
@@ -35,6 +36,12 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 <alter_action_drop>     ::= <keyword_drop> <keyword_column> <identifier>
 
 <drop_table_statement> ::= <keyword_drop> <keyword_table> <qualified_identifier> | <keyword_drop> <keyword_table> <keyword_if> <keyword_exists> <qualified_identifier>
+
+<show_tables_statement>    ::= <keyword_show> "TABLES"
+<describe_table_statement> ::= <keyword_describe> <qualified_identifier>
+                             | <keyword_describe> <keyword_table> <qualified_identifier>
+                             | <keyword_desc> <qualified_identifier>
+                             | <keyword_desc> <keyword_table> <qualified_identifier>
 
 <column_definition> ::= <identifier> <data_type> | <identifier> <data_type> <column_constraints>
 
@@ -221,6 +228,8 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 <keyword_modify>     ::= "MODIFY"
 <keyword_rename>     ::= "RENAME"
 <keyword_to>         ::= "TO"
+<keyword_show>       ::= "SHOW"
+<keyword_describe>   ::= "DESCRIBE"
 
 <keyword_select>     ::= "SELECT"
 <keyword_distinct>   ::= "DISTINCT"
@@ -318,7 +327,8 @@ ManipulationStatement ::= DbManipulationStatement
 DbManipulationStatement    ::= 'CREATE' 'DATABASE' ( 'IF' 'NOT' 'EXISTS' )? Identifier
                              | 'DROP' 'DATABASE' ( 'IF' 'EXISTS' )? Identifier
                              | 'USE' Identifier
-TableManipulationStatement ::= CreateTableStatement | AlterTableStatement | DropTableStatement
+                             | 'SHOW' 'DATABASES'
+TableManipulationStatement ::= CreateTableStatement | AlterTableStatement | DropTableStatement | ShowTablesStatement | DescribeTableStatement
 DataManipulationStatement  ::= InsertStatement | SelectStatement | UpdateStatement | DeleteStatement
 
 CreateTableStatement ::= 'CREATE' 'TABLE' ( 'IF' 'NOT' 'EXISTS' )? QualifiedIdentifier '(' ColumnDefinition ( ',' ColumnDefinition )* ')'
@@ -329,6 +339,8 @@ AlterAction          ::= ( 'ADD' | 'MODIFY' ) 'COLUMN'? ColumnDefinition
                        | 'DROP' 'COLUMN' Identifier
 
 DropTableStatement   ::= 'DROP' 'TABLE' ( 'IF' 'EXISTS' )? QualifiedIdentifier
+ShowTablesStatement  ::= 'SHOW' 'TABLES'
+DescribeTableStatement ::= ( 'DESCRIBE' | 'DESC' ) 'TABLE'? QualifiedIdentifier
 
 ColumnDefinition  ::= Identifier DataType ColumnConstraints?
 

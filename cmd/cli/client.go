@@ -40,6 +40,35 @@ type ColumnHeader struct {
 	Size    int16
 }
 
+// PGError represents a structured PostgreSQL ErrorResponse returned by the
+// SQL Gateway, preserving SQLSTATE, diagnostic message, source snippet/carets,
+// hint, and 1-based character position.
+type PGError struct {
+	Severity string
+	Code     string
+	Message  string
+	Detail   string
+	Hint     string
+	Position int
+}
+
+func (e *PGError) Error() string {
+	var parts []string
+	if e.Message != "" {
+		parts = append(parts, e.Message)
+	}
+	if e.Code != "" {
+		parts = append(parts, fmt.Sprintf("(code %s)", e.Code))
+	}
+	if e.Severity != "" {
+		parts = append(parts, fmt.Sprintf("[%s]", e.Severity))
+	}
+	if len(parts) == 0 {
+		return "unknown database error"
+	}
+	return strings.Join(parts, " ")
+}
+
 // QueryResult encapsulates response data returned from PenguinDB Gateway.
 type QueryResult struct {
 	Columns        []ColumnHeader
@@ -170,7 +199,7 @@ func (c *PGClient) handshake(conn net.Conn) error {
 				c.serverVer = v
 			}
 		case MsgErrorResponse:
-			return fmt.Errorf("handshake rejected: %s", c.parseErrorResponse(pData))
+			return fmt.Errorf("handshake rejected: %s", c.parseErrorResponse(pData).Error())
 		case MsgReadyForQuery:
 			// Reset socket deadline for interactive operations
 			_ = conn.SetDeadline(time.Time{})
@@ -289,8 +318,11 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 			}
 
 		case MsgErrorResponse:
-			errMsg := c.parseErrorResponse(pData)
-			res.Error = fmt.Errorf("%s", errMsg)
+			if pgErr := c.parseErrorResponse(pData); pgErr != nil {
+				res.Error = pgErr
+			} else {
+				res.Error = fmt.Errorf("%s", string(pData))
+			}
 
 		case MsgReadyForQuery:
 			res.ExecutionTime = time.Since(startTime)
@@ -372,8 +404,9 @@ func parseDataRow(pData []byte) ([]string, error) {
 	return row, nil
 }
 
-func (c *PGClient) parseErrorResponse(pData []byte) string {
-	var parts []string
+func (c *PGClient) parseErrorResponse(pData []byte) *PGError {
+	pgErr := &PGError{}
+	hasField := false
 	r := bytes.NewReader(pData)
 	for r.Len() > 0 {
 		typeByte, err := r.ReadByte()
@@ -384,19 +417,28 @@ func (c *PGClient) parseErrorResponse(pData []byte) string {
 		if err != nil {
 			break
 		}
+		hasField = true
 		switch typeByte {
-		case 'M':
-			parts = append(parts, str)
-		case 'C':
-			parts = append(parts, fmt.Sprintf("(code %s)", str))
 		case 'S':
-			parts = append(parts, fmt.Sprintf("[%s]", str))
+			pgErr.Severity = str
+		case 'C':
+			pgErr.Code = str
+		case 'M':
+			pgErr.Message = str
+		case 'D':
+			pgErr.Detail = str
+		case 'H':
+			pgErr.Hint = str
+		case 'P':
+			if pos, convErr := strconv.Atoi(str); convErr == nil && pos > 0 {
+				pgErr.Position = pos
+			}
 		}
 	}
-	if len(parts) == 0 {
-		return string(pData)
+	if !hasField {
+		return &PGError{Message: string(pData)}
 	}
-	return strings.Join(parts, " ")
+	return pgErr
 }
 
 // readFrame reads one backend message: a type byte, then an int32 length that

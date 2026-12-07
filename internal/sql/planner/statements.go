@@ -50,6 +50,25 @@ type UseDatabasePlan struct {
 	Name string
 }
 
+// ShowDatabasesPlan plans a SHOW DATABASES statement.
+type ShowDatabasesPlan struct {
+	PlanBase
+}
+
+// ShowTablesPlan plans a SHOW TABLES statement for Database.
+type ShowTablesPlan struct {
+	PlanBase
+	Database string
+}
+
+// DescribeTablePlan plans a DESCRIBE [TABLE] statement.
+type DescribeTablePlan struct {
+	PlanBase
+	Database string
+	Table    string
+	Schema   *catalog.TableMeta
+}
+
 // DropDatabasePlan plans a DROP DATABASE statement. Tables holds every
 // table currently in the database — BuildDropDatabaseOps needs each one's
 // schema to delete both its catalog entry and its sequence-counter key.

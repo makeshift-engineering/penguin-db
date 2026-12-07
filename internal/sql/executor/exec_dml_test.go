@@ -910,3 +910,96 @@ func TestInsertOmittedColumnDefault(t *testing.T) {
 		t.Errorf("expected default role 'member', got %v (%T)", res.Rows[0][3], res.Rows[0][3])
 	}
 }
+
+func TestInsertAndUpdate_SnowflakeTableWithUserIDColumn(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "university"})
+
+	// Table without explicit PRIMARY KEY: planner sets HasSnowflakeID=true,
+	// while user still has an INT column named "id".
+	v50 := 50
+	schema := &catalog.TableMeta{
+		Database:       "university",
+		Name:           "departments",
+		HasSnowflakeID: true,
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeInt},
+			{Name: "name", Type: ast.TypeVarchar, VarcharLen: &v50},
+			{Name: "location", Type: ast.TypeVarchar, VarcharLen: &v50},
+		},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "university", Table: "departments", Schema: schema})
+
+	cols := []planner.ResolvedColumn{
+		{Database: "university", Table: "departments", Name: "id", Index: 0, Type: ast.TypeInt},
+		{Database: "university", Table: "departments", Name: "name", Index: 1, Type: ast.TypeVarchar, VarcharLen: &v50},
+		{Database: "university", Table: "departments", Name: "location", Index: 2, Type: ast.TypeVarchar, VarcharLen: &v50},
+	}
+	mustExec(t, exec, &planner.InsertPlan{
+		Database: "university",
+		Table:    "departments",
+		Schema:   schema,
+		Columns:  cols,
+		Rows: [][]planner.ResolvedExpr{
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBigInt}, Value: 1},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "Engineering"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "Bangalore"},
+			},
+			{
+				&planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBigInt}, Value: 2},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "HR"},
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "Mumbai"},
+			},
+		},
+	})
+
+	// Update a row on the same snowflake-keyed table
+	mustExec(t, exec, &planner.UpdatePlan{
+		Database: "university",
+		Table:    "departments",
+		Schema:   schema,
+		Assignments: []planner.Assignment{
+			{
+				Column: cols[2],
+				Value:  &planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: "Pune"},
+			},
+		},
+		Where: &planner.ResolvedComparison{
+			Left:  &planner.ResolvedColumnRef{Column: cols[0]},
+			Op:    planner.OpEq,
+			Right: &planner.ResolvedIntLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeBigInt}, Value: 1},
+		},
+	})
+
+	resolvedTable := &planner.ResolvedTable{
+		Database: "university",
+		Table:    "departments",
+		Binding:  "departments",
+		Schema:   schema,
+	}
+	res := mustExec(t, exec, &planner.QueryPlan{
+		Root: &planner.ProjectNode{
+			Input: &planner.ScanNode{Table: resolvedTable},
+			Items: []planner.ProjectItem{
+				{Expr: &planner.ResolvedColumnRef{Column: cols[0]}, Alias: "id"},
+				{Expr: &planner.ResolvedColumnRef{Column: cols[1]}, Alias: "name"},
+				{Expr: &planner.ResolvedColumnRef{Column: cols[2]}, Alias: "location"},
+			},
+		},
+		Columns: []planner.OutputColumn{
+			{Name: "id", Type: ast.TypeInt},
+			{Name: "name", Type: ast.TypeVarchar},
+			{Name: "location", Type: ast.TypeVarchar},
+		},
+	})
+	if len(res.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(res.Rows))
+	}
+	if res.Rows[0][0] != int32(1) || res.Rows[0][1] != "Engineering" || res.Rows[0][2] != "Pune" {
+		t.Errorf("unexpected row 0: %v", res.Rows[0])
+	}
+	if res.Rows[1][0] != int32(2) || res.Rows[1][1] != "HR" || res.Rows[1][2] != "Mumbai" {
+		t.Errorf("unexpected row 1: %v", res.Rows[1])
+	}
+}
