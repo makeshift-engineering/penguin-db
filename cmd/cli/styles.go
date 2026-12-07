@@ -167,20 +167,21 @@ func FormatConfirmPrompt() string {
 }
 
 // bannerArtWidth is the width in columns of the widest ASCII-art title line.
-const bannerArtWidth = 78
+const (
+	bannerArtWidth        = 74
+	compactBannerArtWidth = 35
+)
 
-// RenderBanner renders a startup banner with ANSI shadow logo and system information.
-// Below bannerArtWidth (plus border/padding overhead) it falls back to a compact
-// text logo instead, since the ASCII art itself can't be word-wrapped without
-// destroying it.
+// RenderBanner renders a startup banner with an ASCII-art logo scaled to fit
+// availWidth: full 6-line shadow art at >= 82 cols, 3-line half-block art at
+// 43–81 cols, and a plain bold title below that.
 func RenderBanner(host string, port int, db string, availWidth int) string {
-	compact := availWidth > 0 && availWidth < bannerArtWidth+8
+	contentWidth := panelContentWidth(availWidth, 0)
 
-	var top string
-	if compact {
-		top = lipgloss.NewStyle().Bold(true).Foreground(ColorPrimary).Render("PENGUINDB")
-	} else {
-		title := []string{
+	var title []string
+	switch {
+	case contentWidth == 0 || contentWidth >= bannerArtWidth:
+		title = []string{
 			`██████╗ ███████╗███╗   ██╗ ██████╗ ██╗   ██╗██╗███╗   ██╗██████╗ ██████╗ `,
 			`██╔══██╗██╔════╝████╗  ██║██╔════╝ ██║   ██║██║████╗  ██║██╔══██╗██╔══██╗`,
 			`██████╔╝█████╗  ██╔██╗ ██║██║  ███╗██║   ██║██║██╔██╗ ██║██║  ██║██████╔╝`,
@@ -188,7 +189,19 @@ func RenderBanner(host string, port int, db string, availWidth int) string {
 			`██║     ███████╗██║ ╚████║╚██████╔╝╚██████╔╝██║██║ ╚████║██████╔╝██████╔╝`,
 			`╚═╝     ╚══════╝╚═╝  ╚═══╝ ╚═════╝  ╚═════╝ ╚═╝╚═╝  ╚═══╝╚═════╝ ╚═════╝ `,
 		}
-		titleStyle := lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true)
+	case contentWidth >= compactBannerArtWidth:
+		title = []string{
+			`█▀█ █▀▀ █▄ █ █▀▀ █ █ █ █▄ █ █▀▄ █▀▄`,
+			`█▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █ ▀█ █▄▀ █▀▄`,
+			`▀   ▀▀▀ ▀  ▀ ▀▀▀ ▀▀▀ ▀ ▀  ▀ ▀▀  ▀▀ `,
+		}
+	}
+
+	var top string
+	titleStyle := lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true)
+	if len(title) == 0 {
+		top = titleStyle.Render("PENGUINDB")
+	} else {
 		var sb strings.Builder
 		for i, line := range title {
 			sb.WriteString(titleStyle.Render(line))
@@ -199,7 +212,6 @@ func RenderBanner(host string, port int, db string, availWidth int) string {
 		top = sb.String()
 	}
 
-	contentWidth := panelContentWidth(availWidth, 0)
 	if contentWidth == 0 {
 		contentWidth = bannerArtWidth
 	}
@@ -716,6 +728,8 @@ func FormatHelpPanel(availWidth int) string {
 		{"Ctrl+C", "Discard the current input; quit when the input is empty"},
 		{"PgUp / PgDn, Shift+Up / Shift+Down", "Scroll the output by a page or a line"},
 		{"\\clear", "Clear TUI screen terminal output"},
+		{"PgUp / PgDn / Wheel", "Scroll output vertically (also Ctrl+U/D, Shift+↑/↓)"},
+		{"Shift+← / →", "Scroll wide tables horizontally (or ←/→ on empty prompt)"},
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
 	}
 

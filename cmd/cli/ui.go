@@ -69,6 +69,7 @@ type Model struct {
 	spinner    spinner.Model
 	history    []string
 	historyIdx int
+	entries    []func(width int) string
 	output     string
 	loading    bool
 	host       string
@@ -105,7 +106,9 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 	ta.Focus()
 
 	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(20))
-	vp.SoftWrap = true // wrap long scrollback lines instead of letting them run off-screen
+	vp.SoftWrap = false
+	vp.MouseWheelEnabled = true
+	vp.SetHorizontalStep(4)
 	vp.KeyMap = outputKeyMap()
 
 	sp := spinner.New()
@@ -125,7 +128,9 @@ func NewModel(client *PGClient, host string, port int, activeDb string) *Model {
 	}
 	m.resetPrompt()
 
-	m.appendOutput(RenderBanner(host, port, activeDb, 0))
+	m.appendEntry(func(w int) string {
+		return RenderBanner(host, port, activeDb, w)
+	})
 	return m
 }
 
@@ -165,16 +170,15 @@ func inputStyles() textarea.Styles {
 // bindings (b, f, space, u, d, j, k, h, l and the arrows) would scroll the output
 // while the user types SQL. Only keys the input box does not use are kept.
 func outputKeyMap() viewport.KeyMap {
-	disabled := key.NewBinding(key.WithDisabled())
 	return viewport.KeyMap{
 		PageUp:       key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),
 		PageDown:     key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdn", "page down")),
 		Up:           key.NewBinding(key.WithKeys("shift+up"), key.WithHelp("shift+up", "scroll up")),
 		Down:         key.NewBinding(key.WithKeys("shift+down"), key.WithHelp("shift+down", "scroll down")),
-		HalfPageUp:   disabled,
-		HalfPageDown: disabled,
-		Left:         disabled,
-		Right:        disabled,
+		HalfPageUp:   key.NewBinding(key.WithKeys("ctrl+u"), key.WithHelp("ctrl+u", "half page up")),
+		HalfPageDown: key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "half page down")),
+		Left:         key.NewBinding(key.WithKeys("shift+left", "ctrl+left", "alt+left"), key.WithHelp("shift+left", "scroll left")),
+		Right:        key.NewBinding(key.WithKeys("shift+right", "ctrl+right", "alt+right"), key.WithHelp("shift+right", "scroll right")),
 	}
 }
 
@@ -199,7 +203,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncInputWidth()
 		}
 		m.viewport.SetWidth(msg.Width)
-		m.viewport.SetContent(m.output)
+		m.rebuildOutput()
 
 	case spinner.TickMsg:
 		if !m.loading {
@@ -256,6 +260,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+		case "left":
+			if m.input.Value() == "" {
+				m.viewport.ScrollLeft(4)
+				return m, nil
+			}
+
+		case "right":
+			if m.input.Value() == "" {
+				m.viewport.ScrollRight(4)
+				return m, nil
+			}
+
 		case "enter":
 			// One statement at a time: the client has a single connection, so
 			// input waits until the running query's result arrives.
@@ -274,7 +290,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeDb = msg.Result.ActiveDatabase
 				m.resetPrompt()
 			}
-			m.appendOutput(FormatResultTable(msg.Result, m.termWidth()))
+			res := msg.Result
+			m.appendEntry(func(w int) string {
+				if res.Error == nil && len(res.Columns) > 0 {
+					return FormatResultTable(res, 0)
+				}
+				return FormatResultTable(res, w)
+			})
 		}
 	}
 
@@ -302,18 +324,26 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 
 	case "\\h", "help":
 		m.clearInput()
-		m.appendOutput("\n" + FormatHelpPanel(m.termWidth()))
+		m.appendEntry(func(w int) string {
+			return "\n" + FormatHelpPanel(w)
+		})
 		return m, nil
 
 	case "\\clear", "clear":
 		m.clearInput()
+		m.entries = nil
 		m.output = ""
-		m.appendOutput(RenderBanner(m.host, m.port, m.activeDb, m.termWidth()))
+		m.appendEntry(func(w int) string {
+			return RenderBanner(m.host, m.port, m.activeDb, w)
+		})
 		return m, nil
 
 	case "\\history":
 		m.clearInput()
-		m.appendOutput("\n" + FormatHistory(m.history, m.termWidth()))
+		hist := append([]string(nil), m.history...)
+		m.appendEntry(func(w int) string {
+			return "\n" + FormatHistory(hist, w)
+		})
 		return m, nil
 
 	case "\\export":
@@ -479,9 +509,30 @@ func (m *Model) syncLayout() {
 }
 
 func (m *Model) appendOutput(text string) {
-	m.output += text + "\n"
+	m.appendEntry(func(int) string { return text })
+}
+
+func (m *Model) appendEntry(render func(width int) string) {
+	m.entries = append(m.entries, render)
+	if m.output != "" {
+		m.output += "\n"
+	}
+	m.output += render(m.termWidth())
 	m.viewport.SetContent(m.output)
 	m.viewport.GotoBottom()
+}
+
+func (m *Model) rebuildOutput() {
+	w := m.termWidth()
+	var sb strings.Builder
+	for i, render := range m.entries {
+		if i > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(render(w))
+	}
+	m.output = sb.String()
+	m.viewport.SetContent(m.output)
 }
 
 // exportLastResultCSV writes the most recent result set to a CSV file on disk.
@@ -537,7 +588,11 @@ func (m *Model) View() tea.View {
 	case m.confirmSQL != "":
 		statusIndicator = StyleWarningText.Render(" awaiting confirmation (y/n)")
 	default:
-		statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
+		if xOff := m.viewport.XOffset(); xOff > 0 {
+			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%% <->%d", m.activeDb, m.viewport.ScrollPercent()*100, xOff))
+		} else {
+			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
+		}
 	}
 	statusIndicator = lipgloss.NewStyle().MaxWidth(statusWidth).Render(statusIndicator)
 
@@ -556,12 +611,15 @@ func (m *Model) View() tea.View {
 		Foreground(ColorPrimaryDim).
 		Render(strings.Repeat("-", w))
 
-	return tea.NewView(lipgloss.JoinVertical(
+	v := tea.NewView(lipgloss.JoinVertical(
 		lipgloss.Left,
 		m.viewport.View(),
 		divider,
 		inputBar,
 	))
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }
 
 func execQueryCmd(client *PGClient, sql string) tea.Cmd {
