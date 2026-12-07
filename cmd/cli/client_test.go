@@ -147,6 +147,19 @@ func TestExecuteQueryConnectFailureReturnsResult(t *testing.T) {
 // then reads the query and never answers it.
 func stallingServer(t *testing.T) (port int, done <-chan struct{}) {
 	t.Helper()
+	return fakeServer(t, nil, nil)
+}
+
+// paramStatus builds a ParameterStatus message.
+func paramStatus(k, v string) []byte {
+	return frame(MsgParameterStatus, []byte(k+"\x00"+v+"\x00"))
+}
+
+// fakeServer accepts one connection and completes the startup handshake,
+// sending params between AuthenticationOk and ReadyForQuery. It then reads
+// one query and answers with reply, or never answers if reply is nil.
+func fakeServer(t *testing.T, params, reply [][]byte) (port int, done <-chan struct{}) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -176,9 +189,25 @@ func stallingServer(t *testing.T) (port int, done <-chan struct{}) {
 			return
 		}
 		_, _ = conn.Write(frame(MsgAuth, []byte{0, 0, 0, 0}))
+		for _, m := range params {
+			_, _ = conn.Write(m)
+		}
 		_, _ = conn.Write(frame(MsgReadyForQuery, []byte{'I'}))
 
-		// Swallow the query and anything after it until the client hangs up.
+		if reply != nil {
+			var hdr [5]byte
+			if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(hdr[1:])-4)); err != nil {
+				return
+			}
+			for _, m := range reply {
+				_, _ = conn.Write(m)
+			}
+		}
+
+		// Swallow anything else until the client hangs up.
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 	return ln.Addr().(*net.TCPAddr).Port, finished
@@ -216,10 +245,84 @@ func TestCloseInterruptsRunningQuery(t *testing.T) {
 	<-serverDone
 }
 
+func TestActiveDatabaseFollowsServer(t *testing.T) {
+	ok := [][]byte{frame(MsgCommandComplete, []byte("OK\x00")), frame(MsgReadyForQuery, []byte{'I'})}
+	tests := []struct {
+		name        string
+		requested   string
+		params      [][]byte
+		reply       [][]byte
+		wantConnect string
+		wantQuery   string
+	}{
+		{
+			name:        "missing database is not assumed",
+			requested:   "testdb",
+			params:      [][]byte{paramStatus("database", "")},
+			reply:       ok,
+			wantConnect: "",
+			wantQuery:   "",
+		},
+		{
+			name:        "no report means no database",
+			requested:   "testdb",
+			reply:       ok,
+			wantConnect: "",
+			wantQuery:   "",
+		},
+		{
+			name:        "adopted database is kept",
+			requested:   "shop",
+			params:      [][]byte{paramStatus("database", "shop")},
+			reply:       ok,
+			wantConnect: "shop",
+			wantQuery:   "shop",
+		},
+		{
+			name:      "USE is taken from the server report",
+			requested: "",
+			params:    [][]byte{paramStatus("database", "")},
+			reply: [][]byte{
+				paramStatus("database", "shop"),
+				frame(MsgCommandComplete, []byte("USE\x00")),
+				frame(MsgReadyForQuery, []byte{'I'}),
+			},
+			wantConnect: "",
+			wantQuery:   "shop",
+		},
+		{
+			name:        "failed USE keeps the current database",
+			requested:   "shop",
+			params:      [][]byte{paramStatus("database", "shop")},
+			reply:       [][]byte{frame(MsgErrorResponse, []byte("SERROR\x00C3D000\x00Mnope\x00\x00")), frame(MsgReadyForQuery, []byte{'I'})},
+			wantConnect: "shop",
+			wantQuery:   "shop",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port, done := fakeServer(t, tt.params, tt.reply)
+			c := NewPGClient("127.0.0.1", port, "", tt.requested)
+			if err := c.Connect(); err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			if got := c.ActiveDatabase(); got != tt.wantConnect {
+				t.Errorf("after connect = %q, want %q", got, tt.wantConnect)
+			}
+			res, _ := c.ExecuteQuery("USE shop;")
+			if res.ActiveDatabase != tt.wantQuery || c.ActiveDatabase() != tt.wantQuery {
+				t.Errorf("after query = %q (client %q), want %q", res.ActiveDatabase, c.ActiveDatabase(), tt.wantQuery)
+			}
+			c.Close()
+			<-done
+		})
+	}
+}
+
 func TestNewPGClientDefaults(t *testing.T) {
 	c := NewPGClient("h", 1, "", "")
-	if c.user != "penguin" || c.activeDb != "testdb" {
-		t.Fatalf("defaults = %q/%q, want penguin/testdb", c.user, c.activeDb)
+	if c.user != "penguin" || c.activeDb != "" {
+		t.Fatalf("defaults = %q/%q, want penguin and no database", c.user, c.activeDb)
 	}
 	if got := net.JoinHostPort(c.host, strconv.Itoa(c.port)); got != "h:1" {
 		t.Fatalf("addr = %q", got)

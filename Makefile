@@ -10,7 +10,7 @@ DATA_DIR     ?= ./data
 CONFIG       ?= configs/config.json
 STORAGE_PORT ?= 50051
 PG_PORT      ?= 5433
-DB           ?= testdb
+DB           ?=
 
 GEN_STAMP := gen/go/storage/v1/storage.pb.go
 PROTO_SRC := $(shell find proto -name '*.proto') proto/buf.gen.yaml proto/buf.yaml
@@ -32,7 +32,7 @@ run: build ## Start storage node + gateway in the background and open the CLI
 	$(call wait_for,$(STORAGE_PORT),$$st,storage); \
 	$(BIN_DIR)/penguin-gateway -port $(PG_PORT) -storage-addr 127.0.0.1:$(STORAGE_PORT) > .run/gateway.log 2>&1 & gw=$$!; \
 	$(call wait_for,$(PG_PORT),$$gw,gateway); \
-	$(BIN_DIR)/penguin-cli -port $(PG_PORT) -db $(DB) || true
+	$(BIN_DIR)/penguin-cli -port $(PG_PORT) $(if $(DB),-db $(DB)) || true
 
 .PHONY: storage
 storage: build ## Run only the storage node
@@ -44,7 +44,7 @@ gateway: build ## Run only the gateway (needs a running storage node)
 
 .PHONY: cli
 cli: build ## Run only the CLI (needs a running gateway)
-	$(BIN_DIR)/penguin-cli -port $(PG_PORT) -db $(DB)
+	$(BIN_DIR)/penguin-cli -port $(PG_PORT) $(if $(DB),-db $(DB))
 
 .PHONY: build
 build: $(GEN_STAMP) ## Build all binaries into bin/

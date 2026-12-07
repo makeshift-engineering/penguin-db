@@ -34,6 +34,10 @@ const (
 	ioBufferSize = 32 * 1024
 )
 
+// ParamDatabase is the ParameterStatus key that reports the session's active
+// database. It is sent at startup and again whenever USE changes it.
+const ParamDatabase = "database"
+
 // Session encapsulates connection-scoped state for an active client connection.
 type Session struct {
 	User           string
@@ -382,6 +386,9 @@ func (s *Server) startSession(cc *clientConn, session *Session, minor int32, par
 	if session.User != "" {
 		msgs = append(msgs, encodeParameterStatus("session_authorization", session.User))
 	}
+	// Report the database the session actually uses, empty when the startup
+	// one was not adopted, so a client never has to guess.
+	msgs = append(msgs, encodeParameterStatus(ParamDatabase, session.ActiveDatabase))
 	msgs = append(msgs, encodeReadyForQuery('I'))
 	return cc.sendAndFlush(msgs...)
 }
@@ -463,8 +470,12 @@ func (s *Server) executeQuery(ctx context.Context, cc *clientConn, session *Sess
 			return
 		}
 
-		if result.SessionUpdate != nil && result.SessionUpdate.ActiveDatabase != "" {
+		if result.SessionUpdate != nil && result.SessionUpdate.ActiveDatabase != "" &&
+			result.SessionUpdate.ActiveDatabase != session.ActiveDatabase {
 			session.ActiveDatabase = result.SessionUpdate.ActiveDatabase
+			if err := cc.send(encodeParameterStatus(ParamDatabase, session.ActiveDatabase)); err != nil {
+				return
+			}
 		}
 
 		if result.Type == executor.ResultQuery {

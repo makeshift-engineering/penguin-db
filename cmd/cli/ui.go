@@ -331,7 +331,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.lastResult = msg.Result
 		if msg.Result != nil {
-			if msg.Result.ActiveDatabase != "" {
+			// The client keeps this in step with the server, empty included.
+			if msg.Result.ActiveDatabase != m.activeDb {
 				m.activeDb = msg.Result.ActiveDatabase
 				m.setPrompt(FormatPrompt(m.activeDb))
 			}

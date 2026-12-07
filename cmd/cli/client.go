@@ -95,18 +95,22 @@ type PGClient struct {
 	connMu sync.Mutex
 	conn   net.Conn
 
-	host      string
-	port      int
-	user      string
+	host string
+	port int
+	user string
+	// activeDb starts as the requested database and is sent at startup. After
+	// that it only holds what the server reports, empty when none is in use.
 	activeDb  string
 	serverVer string
 }
 
-// NewPGClient initializes a new PGClient instance.
+// paramDatabase is the ParameterStatus key the gateway uses to report the
+// session's active database.
+const paramDatabase = "database"
+
+// NewPGClient initializes a new PGClient instance. database may be empty to
+// connect without selecting one.
 func NewPGClient(host string, port int, user, database string) *PGClient {
-	if database == "" {
-		database = "testdb"
-	}
 	if user == "" {
 		user = "penguin"
 	}
@@ -124,6 +128,14 @@ func (c *PGClient) Connect() error {
 	defer c.execMu.Unlock()
 	_, err := c.connect()
 	return err
+}
+
+// ActiveDatabase returns the database the server last reported for this
+// session, empty when none is selected.
+func (c *PGClient) ActiveDatabase() string {
+	c.execMu.Lock()
+	defer c.execMu.Unlock()
+	return c.activeDb
 }
 
 // connect dials and handshakes a new connection, then publishes it as c.conn.
@@ -181,7 +193,10 @@ func (c *PGClient) handshake(conn net.Conn) error {
 		return fmt.Errorf("StartupMessage write failed: %w", err)
 	}
 
-	// 3. Read Authentication & ReadyForQuery packet stream
+	// 3. Read Authentication & ReadyForQuery packet stream. The server reports
+	// the database it adopted; if it does not, none is in use. activeDb keeps
+	// the request until the handshake succeeds, so a retry asks for it again.
+	adopted := ""
 	for {
 		msgType, pData, err := readFrame(conn)
 		if err != nil {
@@ -195,14 +210,18 @@ func (c *PGClient) handshake(conn net.Conn) error {
 			r := bytes.NewReader(pData)
 			k, _ := readCString(r)
 			v, _ := readCString(r)
-			if k == "server_version" {
+			switch k {
+			case "server_version":
 				c.serverVer = v
+			case paramDatabase:
+				adopted = v
 			}
 		case MsgErrorResponse:
 			return fmt.Errorf("handshake rejected: %s", c.parseErrorResponse(pData).Error())
 		case MsgReadyForQuery:
 			// Reset socket deadline for interactive operations
 			_ = conn.SetDeadline(time.Time{})
+			c.activeDb = adopted
 			return nil
 		}
 	}
@@ -241,10 +260,9 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 	c.execMu.Lock()
 	defer c.execMu.Unlock()
 
-	res := &QueryResult{
-		ActiveDatabase: c.activeDb,
-	}
+	res := &QueryResult{}
 	fail := func(err error) (*QueryResult, error) {
+		res.ActiveDatabase = c.activeDb
 		res.Error = err
 		return res, err
 	}
@@ -308,13 +326,13 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 
 		case MsgCommandComplete:
 			res.CommandTag = string(bytes.TrimRight(pData, "\x00"))
-			if strings.HasPrefix(strings.ToUpper(sql), "USE ") {
-				parts := strings.Fields(sql)
-				if len(parts) >= 2 {
-					db := strings.TrimRight(parts[1], ";")
-					c.activeDb = db
-					res.ActiveDatabase = db
-				}
+
+		case MsgParameterStatus:
+			r := bytes.NewReader(pData)
+			k, _ := readCString(r)
+			v, _ := readCString(r)
+			if k == paramDatabase {
+				c.activeDb = v
 			}
 
 		case MsgErrorResponse:
@@ -326,6 +344,7 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 
 		case MsgReadyForQuery:
 			res.ExecutionTime = time.Since(startTime)
+			res.ActiveDatabase = c.activeDb
 			return res, res.Error
 		}
 	}

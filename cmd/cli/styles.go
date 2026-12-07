@@ -130,11 +130,18 @@ var (
 			Foreground(ColorTextDim)
 )
 
+// displayDB is how a database name appears in the prompt and banner. An
+// empty name means the session has none selected.
+func displayDB(db string) string {
+	if db == "" {
+		return "none"
+	}
+	return db
+}
+
 // FormatPrompt constructs the dynamic colored prompt "penguin (dbname) > "
 func FormatPrompt(db string) string {
-	if db == "" {
-		db = "testdb"
-	}
+	db = displayDB(db)
 	return fmt.Sprintf("%s %s %s ",
 		StylePromptText.Render("penguin"),
 		StylePromptDb.Render("("+db+")"),
@@ -144,9 +151,7 @@ func FormatPrompt(db string) string {
 
 // FormatContinuationPrompt constructs the dynamic multi-line continuation prompt "penguin (dbname) -> "
 func FormatContinuationPrompt(db string) string {
-	if db == "" {
-		db = "testdb"
-	}
+	db = displayDB(db)
 	return fmt.Sprintf("%s %s %s ",
 		StylePromptText.Render("penguin"),
 		StylePromptDb.Render("("+db+")"),
@@ -207,7 +212,7 @@ func RenderBanner(host string, port int, db string, availWidth int) string {
 		lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true).Render("Host:"),
 		host, port,
 		lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true).Render("Database:"),
-		lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true).Render(db),
+		lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true).Render(displayDB(db)),
 	))
 
 	helpShortcuts := wrapStyle.Render(fmt.Sprintf(" %s %s   %s %s   %s %s   %s %s   %s %s",
