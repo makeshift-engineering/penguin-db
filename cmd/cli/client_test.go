@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -194,7 +195,7 @@ func TestExecuteQueryKeepsStatementsApart(t *testing.T) {
 	if len(res[2].Columns) != 2 || len(res[2].Rows) != 2 || res[2].CommandTag != "SELECT 2" || res[2].Rows[1][1].Valid {
 		t.Errorf("second SELECT result = %+v", res[2])
 	}
-	if res[3].Error != err || res[3].Columns != nil || res[3].Rows != nil {
+	if !errors.Is(res[3].Error, err) || res[3].Columns != nil || res[3].Rows != nil {
 		t.Errorf("error result = %+v, returned error %v", res[3], err)
 	}
 }

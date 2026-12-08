@@ -174,7 +174,7 @@ const (
 
 // RenderBanner renders a startup banner with an ASCII-art logo scaled to fit
 // availWidth: full 6-line shadow art at >= 82 cols, 3-line half-block art at
-// 43–81 cols, and a plain bold title below that.
+// 43 to 81 cols, and a plain bold title below that.
 func RenderBanner(host string, port int, db string, availWidth int) string {
 	contentWidth := panelContentWidth(availWidth, 0)
 
@@ -736,10 +736,9 @@ func FormatHelpPanel(availWidth int) string {
 		{"Alt+Enter / Shift+Enter", "Always start a new line, even after ;"},
 		{"Up / Down", "Move between lines; recall history from the first or last line"},
 		{"Ctrl+C", "Discard the current input; quit when the input is empty"},
-		{"PgUp / PgDn, Shift+Up / Shift+Down", "Scroll the output by a page or a line"},
 		{"\\clear", "Clear TUI screen terminal output"},
-		{"PgUp / PgDn / Wheel", "Scroll output vertically (also Shift+↑/↓)"},
-		{"Shift+← / →", "Scroll wide tables horizontally (or ←/→ on empty prompt)"},
+		{"PgUp / PgDn / Wheel", "Scroll output vertically (also Shift+Up / Shift+Down)"},
+		{"Shift+Left / Shift+Right", "Scroll wide tables horizontally (or Left / Right on empty prompt)"},
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
 	}
 
