@@ -21,7 +21,7 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 <create_db_statement> ::= <keyword_create> <keyword_database> <identifier> | <keyword_create> <keyword_database> <keyword_if> <keyword_not> <keyword_exists> <identifier>
 <use_db_statement>    ::= <keyword_use> <identifier>
 <drop_db_statement>        ::= <keyword_drop> <keyword_database> <identifier> | <keyword_drop> <keyword_database> <keyword_if> <keyword_exists> <identifier>
-<show_databases_statement> ::= <keyword_show> "DATABASES"
+<show_databases_statement> ::= "SHOW" "DATABASES"
 
 <create_table_statement> ::= <keyword_create> <keyword_table> <qualified_identifier> <symbol_lparen> <column_definitions> <symbol_rparen>
                            | <keyword_create> <keyword_table> <keyword_if> <keyword_not> <keyword_exists> <qualified_identifier> <symbol_lparen> <column_definitions> <symbol_rparen>
@@ -37,9 +37,9 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 
 <drop_table_statement> ::= <keyword_drop> <keyword_table> <qualified_identifier> | <keyword_drop> <keyword_table> <keyword_if> <keyword_exists> <qualified_identifier>
 
-<show_tables_statement>    ::= <keyword_show> "TABLES"
-<describe_table_statement> ::= <keyword_describe> <qualified_identifier>
-                             | <keyword_describe> <keyword_table> <qualified_identifier>
+<show_tables_statement>    ::= "SHOW" "TABLES"
+<describe_table_statement> ::= "DESCRIBE" <qualified_identifier>
+                             | "DESCRIBE" <keyword_table> <qualified_identifier>
                              | <keyword_desc> <qualified_identifier>
                              | <keyword_desc> <keyword_table> <qualified_identifier>
 
@@ -228,8 +228,6 @@ All SQL keywords and unquoted identifiers are case-insensitive. For example, key
 <keyword_modify>     ::= "MODIFY"
 <keyword_rename>     ::= "RENAME"
 <keyword_to>         ::= "TO"
-<keyword_show>       ::= "SHOW"
-<keyword_describe>   ::= "DESCRIBE"
 
 <keyword_select>     ::= "SELECT"
 <keyword_distinct>   ::= "DISTINCT"
@@ -449,6 +447,7 @@ Digit                ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '
 - **Program**: The top-level rule. A program is one or more semicolon-terminated statements, enabling scripts with multiple SQL statements separated by `;`.
 - **IF EXISTS / IF NOT EXISTS**: `CREATE DATABASE`, `CREATE TABLE` accept an optional `IF NOT EXISTS` clause to suppress errors when the target already exists. `DROP DATABASE`, `DROP TABLE` accept an optional `IF EXISTS` clause to suppress errors when the target does not exist.
 - **Identifier / QualifiedIdentifier**: `Identifier` governs database, table, and column names. Must begin with a letter and may include letters, digits, and underscores. The EBNF version also supports double-quoted identifiers (e.g. `"limit"`), enabling reserved keywords to be used as identifiers. `QualifiedIdentifier` extends this to support dot-separated `table.column` references such as `users.id` or `orders.total`. Qualified identifiers are used in `Factor`, `SetItem`, and `GROUP BY`.
+- **Non-reserved words**: `SHOW`, `DESCRIBE`, `DATABASES` and `TABLES` are matched by spelling only where a statement uses them, so they remain valid table and column names.
 - **Literal**: Denotes fixed data values.
 - **NullLiteral / BooleanLiteral**: Captures SQL boolean flags (`TRUE`/`FALSE`) and the missing-data marker (`NULL`).
 - **NumericLiteral / IntegerLiteral / FloatLiteral**: Governs integer and fractional digits. `FloatLiteral` accepts all three forms SQL allows: standard (`3.14`), leading-dot (`.14`), and trailing-dot (`10.`). Only `IntegerLiteral` is accepted by `LIMIT`, `OFFSET`, and `VARCHAR`.

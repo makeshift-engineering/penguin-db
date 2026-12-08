@@ -1003,3 +1003,57 @@ func TestInsertAndUpdate_SnowflakeTableWithUserIDColumn(t *testing.T) {
 		t.Errorf("unexpected row 1: %v", res.Rows[1])
 	}
 }
+
+func TestInsertSnowflakeTable_OmittedUserBigIntIDKeepsDefault(t *testing.T) {
+	exec, _, _ := setupExecutor(t)
+	mustExec(t, exec, &planner.CreateDatabasePlan{Name: "testdb"})
+
+	// A user BIGINT id column on a table with no primary key, as the planner
+	// builds it. Leaving it out must use its DEFAULT, not the row sequence.
+	zero := "0"
+	schema := &catalog.TableMeta{
+		Database:       "testdb",
+		Name:           "t",
+		HasSnowflakeID: true,
+		Columns: []catalog.ColumnMeta{
+			{Name: "id", Type: ast.TypeBigInt, DefaultValue: &zero},
+			{Name: "name", Type: ast.TypeText},
+		},
+	}
+	mustExec(t, exec, &planner.CreateTablePlan{Database: "testdb", Table: "t", Schema: schema})
+
+	cols := []planner.ResolvedColumn{
+		{Database: "testdb", Table: "t", Name: "id", Index: 0, Type: ast.TypeBigInt},
+		{Database: "testdb", Table: "t", Name: "name", Index: 1, Type: ast.TypeText},
+	}
+	for _, name := range []string{"a", "b"} {
+		mustExec(t, exec, &planner.InsertPlan{
+			Database: "testdb",
+			Table:    "t",
+			Schema:   schema,
+			Columns:  cols[1:],
+			Rows: [][]planner.ResolvedExpr{{
+				&planner.ResolvedStringLiteral{ResolvedExprBase: planner.ResolvedExprBase{Type: ast.TypeText}, Value: name},
+			}},
+		})
+	}
+
+	res := mustExec(t, exec, &planner.QueryPlan{
+		Root: &planner.ProjectNode{
+			Input: &planner.ScanNode{Table: &planner.ResolvedTable{Database: "testdb", Table: "t", Binding: "t", Schema: schema}},
+			Items: []planner.ProjectItem{
+				{Expr: &planner.ResolvedColumnRef{Column: cols[0]}, Alias: "id"},
+				{Expr: &planner.ResolvedColumnRef{Column: cols[1]}, Alias: "name"},
+			},
+		},
+		Columns: []planner.OutputColumn{{Name: "id", Type: ast.TypeBigInt}, {Name: "name", Type: ast.TypeText}},
+	})
+	if len(res.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(res.Rows))
+	}
+	for i, r := range res.Rows {
+		if r[0] != int64(0) {
+			t.Errorf("row %d: expected default id 0, got %v (%T)", i, r[0], r[0])
+		}
+	}
+}

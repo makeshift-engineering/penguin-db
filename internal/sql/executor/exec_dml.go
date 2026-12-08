@@ -460,9 +460,10 @@ func (e *Executor) prepareInsertOp(ctx context.Context, db, table string, schema
 	if schema.HasSnowflakeID {
 		*nextSeq++
 		snowflakeID = int64(*nextSeq)
-		// If the schema has a synthetic BIGINT "id" column at index 0 that wasn't
-		// supplied by the INSERT (e.g. unit-test schemas), populate it.
-		if len(activeColumns) > 0 && activeColumns[0].Name == "id" && activeColumns[0].Type == ast.TypeBigInt && colValues[0].Type == 0 && colValues[0].Raw == nil && !colValues[0].IsNull {
+		// A schema may carry the sequence as its own BIGINT "id" primary key
+		// column. The planner only sets HasSnowflakeID when no column is a
+		// primary key, so a user column named id is never filled here.
+		if len(activeColumns) > 0 && activeColumns[0].PrimaryKey && activeColumns[0].Name == "id" && activeColumns[0].Type == ast.TypeBigInt && colValues[0].Type == 0 && colValues[0].Raw == nil && !colValues[0].IsNull {
 			colValues[0] = codec.BigIntValue(snowflakeID)
 		}
 	}

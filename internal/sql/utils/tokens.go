@@ -39,8 +39,6 @@ const (
 	TOKEN_MODIFY
 	TOKEN_RENAME
 	TOKEN_TO
-	TOKEN_SHOW
-	TOKEN_DESCRIBE
 
 	// DML keywords
 	TOKEN_SELECT
@@ -171,8 +169,6 @@ var tokenTable = [...]tokenDef{
 	TOKEN_MODIFY:   {name: "MODIFY", class: classKeyword},
 	TOKEN_RENAME:   {name: "RENAME", class: classKeyword},
 	TOKEN_TO:       {name: "TO", class: classKeyword},
-	TOKEN_SHOW:     {name: "SHOW", class: classKeyword},
-	TOKEN_DESCRIBE: {name: "DESCRIBE", class: classKeyword},
 
 	TOKEN_SELECT:   {name: "SELECT", class: classKeyword},
 	TOKEN_DISTINCT: {name: "DISTINCT", class: classKeyword},

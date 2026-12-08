@@ -20,9 +20,10 @@ import (
 	"github.com/makeshift-engineering/penguin-db/internal/sql/parser"
 )
 
-// QueryResultMsg is emitted when a SQL query execution completes.
+// QueryResultMsg is emitted when a SQL query execution completes. It holds
+// one result per statement that ran and is never empty.
 type QueryResultMsg struct {
-	Result *QueryResult
+	Results []*QueryResult
 }
 
 // isDestructive flags statements that can cause irreversible or broad data loss,
@@ -56,6 +57,10 @@ func isDestructive(sql string) (destructive bool, reason string) {
 			if s.Where == nil {
 				return true, noWhere
 			}
+		case *ast.AlterTableStmt:
+			if s.Action != nil && s.Action.Kind == ast.AlterDropColumn {
+				return true, "This permanently drops a column and all of its data."
+			}
 		}
 	}
 	return false, ""
@@ -78,6 +83,8 @@ type Model struct {
 	width      int
 	height     int
 	lastResult *QueryResult
+	// promptWidth is the width of the input's widest prompt.
+	promptWidth int
 
 	// confirmSQL holds a pending destructive statement awaiting y/n confirmation.
 	confirmSQL  string
@@ -148,6 +155,8 @@ func inputKeyMap() textarea.KeyMap {
 	km.PageDown.SetEnabled(false)
 	km.SelectLineUp.SetEnabled(false)
 	km.SelectLineDown.SetEnabled(false)
+	km.SelectCharacterForward.SetEnabled(false)
+	km.SelectCharacterBackward.SetEnabled(false)
 	return km
 }
 
@@ -168,17 +177,15 @@ func inputStyles() textarea.Styles {
 // outputKeyMap returns the scroll bindings for the output viewport. Every key
 // press reaches both the input box and the viewport, so the viewport's default
 // bindings (b, f, space, u, d, j, k, h, l and the arrows) would scroll the output
-// while the user types SQL. Only keys the input box does not use are kept.
+// while the user types SQL. Only keys that inputKeyMap leaves unbound are used.
 func outputKeyMap() viewport.KeyMap {
 	return viewport.KeyMap{
-		PageUp:       key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),
-		PageDown:     key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdn", "page down")),
-		Up:           key.NewBinding(key.WithKeys("shift+up"), key.WithHelp("shift+up", "scroll up")),
-		Down:         key.NewBinding(key.WithKeys("shift+down"), key.WithHelp("shift+down", "scroll down")),
-		HalfPageUp:   key.NewBinding(key.WithKeys("ctrl+u"), key.WithHelp("ctrl+u", "half page up")),
-		HalfPageDown: key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "half page down")),
-		Left:         key.NewBinding(key.WithKeys("shift+left", "ctrl+left", "alt+left"), key.WithHelp("shift+left", "scroll left")),
-		Right:        key.NewBinding(key.WithKeys("shift+right", "ctrl+right", "alt+right"), key.WithHelp("shift+right", "scroll right")),
+		PageUp:   key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "page up")),
+		PageDown: key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdn", "page down")),
+		Up:       key.NewBinding(key.WithKeys("shift+up"), key.WithHelp("shift+up", "scroll up")),
+		Down:     key.NewBinding(key.WithKeys("shift+down"), key.WithHelp("shift+down", "scroll down")),
+		Left:     key.NewBinding(key.WithKeys("shift+left"), key.WithHelp("shift+left", "scroll left")),
+		Right:    key.NewBinding(key.WithKeys("shift+right"), key.WithHelp("shift+right", "scroll right")),
 	}
 }
 
@@ -199,9 +206,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		if m.width > 25 {
-			m.syncInputWidth()
-		}
+		m.syncInputWidth()
 		m.viewport.SetWidth(msg.Width)
 		m.rebuildOutput()
 
@@ -283,14 +288,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case QueryResultMsg:
 		m.loading = false
-		m.lastResult = msg.Result
-		if msg.Result != nil {
+		for _, res := range msg.Results {
+			if res == nil {
+				continue
+			}
+			m.lastResult = res
 			// The client keeps this in step with the server, empty included.
-			if msg.Result.ActiveDatabase != m.activeDb {
-				m.activeDb = msg.Result.ActiveDatabase
+			if res.ActiveDatabase != m.activeDb {
+				m.activeDb = res.ActiveDatabase
 				m.resetPrompt()
 			}
-			res := msg.Result
 			m.appendEntry(func(w int) string {
 				if res.Error == nil && len(res.Columns) > 0 {
 					return FormatResultTable(res, 0)
@@ -314,6 +321,11 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 	if sql == "" {
 		m.clearInput()
 		return m, nil
+	}
+	// Meta-commands run without a ';', but one typed out of SQL habit is
+	// dropped so it does not end up inside the statement they expand to.
+	if strings.HasPrefix(sql, "\\") {
+		sql = strings.TrimRight(sql, "; \t\r\n")
 	}
 
 	lower := strings.ToLower(sql)
@@ -362,7 +374,7 @@ func (m *Model) submit() (tea.Model, tea.Cmd) {
 		case strings.HasPrefix(lower, "\\d "):
 			sql = fmt.Sprintf("DESCRIBE %s;", strings.TrimSpace(sql[len("\\d "):]))
 		case strings.HasPrefix(lower, "\\c "):
-			sql = fmt.Sprintf("USE %s;", strings.Fields(sql)[1])
+			sql = fmt.Sprintf("USE %s;", strings.TrimSpace(sql[len("\\c "):]))
 		case strings.HasPrefix(lower, "\\export "):
 			m.clearInput()
 			m.appendOutput(m.exportLastResultCSV(strings.TrimSpace(sql[len("\\export "):])))
@@ -452,10 +464,15 @@ func (m *Model) recallHistory(delta int) {
 	m.input.SetValue(m.history[m.historyIdx])
 }
 
-// statusWidth is the fixed column budget reserved for the status indicator
-// beside the input box (loading spinner, confirm hint, or "db: x | NN%").
-// Longer status content is truncated rather than allowed to overflow.
+// statusWidth is the column budget reserved for the status indicator beside
+// the input box (loading spinner, confirm hint, or "db: x | NN%"). Longer
+// status content is truncated rather than allowed to overflow.
 const statusWidth = 30
+
+// minInputWidth is the narrowest the input box gets while the status
+// indicator is shown. Below that the status gives up its columns first. The
+// box is never narrower than its prompt plus one column, see inputFloor.
+const minInputWidth = 30
 
 // termWidth returns the current terminal width, falling back to a sane default
 // before the first tea.WindowSizeMsg arrives.
@@ -476,6 +493,7 @@ func (m *Model) resetPrompt() {
 // active database and input mode.
 func (m *Model) setPrompt(first, cont string) {
 	w := max(lipgloss.Width(first), lipgloss.Width(cont))
+	m.promptWidth = w
 	m.input.SetPromptFunc(w, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
 			return first
@@ -485,10 +503,28 @@ func (m *Model) setPrompt(first, cont string) {
 	m.syncInputWidth()
 }
 
+// inputFloor is the narrowest the input box should get while the status
+// indicator is shown: minInputWidth, or the prompt plus one column of text
+// when the prompt is wider.
+func (m *Model) inputFloor() int {
+	return max(minInputWidth, m.promptWidth+1)
+}
+
+// statusBudget returns how many columns the status indicator may use. It is
+// statusWidth when the terminal has room, less on narrow terminals, and 0
+// (hidden) when even the input box alone barely fits.
+func (m *Model) statusBudget() int {
+	return min(statusWidth, max(m.termWidth()-m.inputFloor()-1, 0))
+}
+
 // syncInputWidth sizes the input box, prompt included, so that it and the
-// reserved status-indicator budget never exceed the terminal width.
+// status indicator never exceed the terminal width.
 func (m *Model) syncInputWidth() {
-	m.input.SetWidth(max(m.termWidth()-statusWidth-1, 30))
+	w := m.termWidth()
+	if b := m.statusBudget(); b > 0 {
+		w -= b + 1
+	}
+	m.input.SetWidth(max(w, 1))
 }
 
 // syncLayout gives the output viewport the rows the input box leaves free,
@@ -571,8 +607,15 @@ func writeResultCSV(out io.Writer, res *QueryResult) error {
 	if err := w.Write(headers); err != nil {
 		return err
 	}
+	// SQL NULL is written as an empty field, so it never reads back as the
+	// text NULL.
+	rec := make([]string, len(res.Columns))
 	for _, row := range res.Rows {
-		if err := w.Write(row); err != nil {
+		rec = rec[:len(row)]
+		for i, v := range row {
+			rec[i] = v.String
+		}
+		if err := w.Write(rec); err != nil {
 			return err
 		}
 	}
@@ -581,27 +624,6 @@ func writeResultCSV(out io.Writer, res *QueryResult) error {
 }
 
 func (m *Model) View() tea.View {
-	var statusIndicator string
-	switch {
-	case m.loading:
-		statusIndicator = StyleWarningText.Render(fmt.Sprintf(" %s Executing query...", m.spinner.View()))
-	case m.confirmSQL != "":
-		statusIndicator = StyleWarningText.Render(" awaiting confirmation (y/n)")
-	default:
-		if xOff := m.viewport.XOffset(); xOff > 0 {
-			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%% <->%d", m.activeDb, m.viewport.ScrollPercent()*100, xOff))
-		} else {
-			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
-		}
-	}
-	statusIndicator = lipgloss.NewStyle().MaxWidth(statusWidth).Render(statusIndicator)
-
-	inputBar := lipgloss.JoinHorizontal(
-		lipgloss.Top,
-		m.input.View(),
-		statusIndicator,
-	)
-
 	w := m.width
 	if w <= 0 {
 		w = 80
@@ -615,20 +637,50 @@ func (m *Model) View() tea.View {
 		lipgloss.Left,
 		m.viewport.View(),
 		divider,
-		inputBar,
+		m.inputBarView(),
 	))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }
 
+// inputBarView renders the input box with the status indicator beside it,
+// together no wider than the terminal.
+func (m *Model) inputBarView() string {
+	budget := m.statusBudget()
+	if budget == 0 {
+		return m.input.View()
+	}
+
+	var statusIndicator string
+	switch {
+	case m.loading:
+		statusIndicator = StyleWarningText.Render(fmt.Sprintf(" %s Executing query...", m.spinner.View()))
+	case m.confirmSQL != "":
+		statusIndicator = StyleWarningText.Render(" awaiting confirmation (y/n)")
+	default:
+		if xOff := m.viewport.XOffset(); xOff > 0 {
+			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%% <->%d", m.activeDb, m.viewport.ScrollPercent()*100, xOff))
+		} else {
+			statusIndicator = StyleMuted.Render(fmt.Sprintf(" db: %s | %3.0f%%", m.activeDb, m.viewport.ScrollPercent()*100))
+		}
+	}
+	statusIndicator = lipgloss.NewStyle().MaxWidth(budget).Render(statusIndicator)
+
+	return lipgloss.JoinHorizontal(
+		lipgloss.Top,
+		m.input.View(),
+		statusIndicator,
+	)
+}
+
 func execQueryCmd(client *PGClient, sql string) tea.Cmd {
 	return func() tea.Msg {
-		res, err := client.ExecuteQuery(sql)
-		if res == nil {
-			// Guard the renderer: a nil result renders as nothing at all.
-			res = &QueryResult{Error: err}
+		results, err := client.ExecuteQuery(sql)
+		if len(results) == 0 {
+			// Guard the renderer: with no results nothing would be shown.
+			results = []*QueryResult{{Error: err}}
 		}
-		return QueryResultMsg{Result: res}
+		return QueryResultMsg{Results: results}
 	}
 }

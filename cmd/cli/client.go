@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -69,10 +70,11 @@ func (e *PGError) Error() string {
 	return strings.Join(parts, " ")
 }
 
-// QueryResult encapsulates response data returned from PenguinDB Gateway.
+// QueryResult is the outcome of one statement. A cell whose Valid is false
+// is SQL NULL, which is different from the text NULL.
 type QueryResult struct {
 	Columns        []ColumnHeader
-	Rows           [][]string
+	Rows           [][]sql.NullString
 	CommandTag     string
 	RowsAffected   int64
 	ExecutionTime  time.Duration
@@ -253,18 +255,30 @@ func (c *PGClient) dropConn(conn net.Conn) {
 	_ = conn.Close()
 }
 
-// ExecuteQuery sends a SQL string over wire protocol and reads query output frames.
-// The returned result is never nil; on failure its Error field matches the
-// returned error.
-func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
+// ExecuteQuery sends a SQL string over wire protocol and reads query output
+// frames. The gateway answers each statement in turn, so the result holds one
+// entry per statement that ran, in order. It stops at the first error, which
+// is the last entry. The returned slice is never empty; on failure its last
+// entry's Error matches the returned error.
+func (c *PGClient) ExecuteQuery(query string) ([]*QueryResult, error) {
 	c.execMu.Lock()
 	defer c.execMu.Unlock()
 
-	res := &QueryResult{}
-	fail := func(err error) (*QueryResult, error) {
-		res.ActiveDatabase = c.activeDb
-		res.Error = err
-		return res, err
+	var results []*QueryResult
+	cur := &QueryResult{}
+	stmtStart := time.Now()
+	// finish closes the current statement and starts the next one.
+	finish := func() {
+		cur.ExecutionTime = time.Since(stmtStart)
+		cur.ActiveDatabase = c.activeDb
+		results = append(results, cur)
+		cur = &QueryResult{}
+		stmtStart = time.Now()
+	}
+	fail := func(err error) ([]*QueryResult, error) {
+		cur.Error = err
+		finish()
+		return results, err
 	}
 
 	c.connMu.Lock()
@@ -281,18 +295,17 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
-	startTime := time.Now()
-
 	// Send MsgQuery ('Q') packet
 	var qBuf bytes.Buffer
 	qBuf.WriteByte(MsgQuery)
-	length := int32(len(sql) + 5)
+	length := int32(len(query) + 5)
 	var lenBuf [4]byte
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(length))
 	qBuf.Write(lenBuf[:])
-	qBuf.WriteString(sql)
+	qBuf.WriteString(query)
 	qBuf.WriteByte(0)
 
+	stmtStart = time.Now()
 	if _, err := conn.Write(qBuf.Bytes()); err != nil {
 		c.dropConn(conn)
 		return fail(fmt.Errorf("network write error: %w", err))
@@ -311,21 +324,22 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 			// stream keeps going until ReadyForQuery.
 			cols, err := parseRowDescription(pData)
 			if err != nil {
-				res.Error = fmt.Errorf("malformed RowDescription: %w", err)
+				cur.Error = fmt.Errorf("malformed RowDescription: %w", err)
 				continue
 			}
-			res.Columns = cols
+			cur.Columns = cols
 
 		case MsgDataRow:
 			row, err := parseDataRow(pData)
 			if err != nil {
-				res.Error = fmt.Errorf("malformed DataRow: %w", err)
+				cur.Error = fmt.Errorf("malformed DataRow: %w", err)
 				continue
 			}
-			res.Rows = append(res.Rows, row)
+			cur.Rows = append(cur.Rows, row)
 
 		case MsgCommandComplete:
-			res.CommandTag = string(bytes.TrimRight(pData, "\x00"))
+			cur.CommandTag = string(bytes.TrimRight(pData, "\x00"))
+			finish()
 
 		case MsgParameterStatus:
 			r := bytes.NewReader(pData)
@@ -337,15 +351,22 @@ func (c *PGClient) ExecuteQuery(sql string) (*QueryResult, error) {
 
 		case MsgErrorResponse:
 			if pgErr := c.parseErrorResponse(pData); pgErr != nil {
-				res.Error = pgErr
+				cur.Error = pgErr
 			} else {
-				res.Error = fmt.Errorf("%s", string(pData))
+				cur.Error = fmt.Errorf("%s", string(pData))
 			}
 
 		case MsgReadyForQuery:
-			res.ExecutionTime = time.Since(startTime)
-			res.ActiveDatabase = c.activeDb
-			return res, res.Error
+			// A statement left open here failed or sent no CommandComplete.
+			if cur.Error != nil || cur.Columns != nil || cur.Rows != nil || len(results) == 0 {
+				finish()
+			}
+			for _, r := range results {
+				if r.Error != nil {
+					return results, r.Error
+				}
+			}
+			return results, nil
 		}
 	}
 }
@@ -391,8 +412,8 @@ func parseRowDescription(pData []byte) ([]ColumnHeader, error) {
 }
 
 // parseDataRow decodes a DataRow ('D') payload into text column values.
-// SQL NULL (length -1) is rendered as the string NULL.
-func parseDataRow(pData []byte) ([]string, error) {
+// SQL NULL (length -1) becomes an invalid NullString.
+func parseDataRow(pData []byte) ([]sql.NullString, error) {
 	r := bytes.NewReader(pData)
 	var colCount int16
 	if err := binary.Read(r, binary.BigEndian, &colCount); err != nil {
@@ -401,14 +422,13 @@ func parseDataRow(pData []byte) ([]string, error) {
 	if colCount < 0 {
 		return nil, fmt.Errorf("negative column count %d", colCount)
 	}
-	row := make([]string, colCount)
+	row := make([]sql.NullString, colCount)
 	for i := range row {
 		var valLen int32
 		if err := binary.Read(r, binary.BigEndian, &valLen); err != nil {
 			return nil, err
 		}
 		if valLen == -1 {
-			row[i] = "NULL"
 			continue
 		}
 		if valLen < 0 || int(valLen) > r.Len() {
@@ -418,7 +438,7 @@ func parseDataRow(pData []byte) ([]string, error) {
 		if _, err := io.ReadFull(r, valBytes); err != nil {
 			return nil, err
 		}
-		row[i] = string(valBytes)
+		row[i] = sql.NullString{String: string(valBytes), Valid: true}
 	}
 	return row, nil
 }

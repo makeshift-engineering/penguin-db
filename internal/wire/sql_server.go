@@ -472,9 +472,16 @@ func (s *Server) executeQuery(ctx context.Context, cc *clientConn, session *Sess
 			return
 		}
 
-		if result.SessionUpdate != nil && result.SessionUpdate.ActiveDatabase != "" &&
-			result.SessionUpdate.ActiveDatabase != session.ActiveDatabase {
-			session.ActiveDatabase = result.SessionUpdate.ActiveDatabase
+		newDB := session.ActiveDatabase
+		if result.SessionUpdate != nil && result.SessionUpdate.ActiveDatabase != "" {
+			newDB = result.SessionUpdate.ActiveDatabase
+		}
+		// Dropping the database in use leaves the session without one.
+		if dp, ok := plan.(*planner.DropDatabasePlan); ok && !dp.NoOp && dp.Name == session.ActiveDatabase {
+			newDB = ""
+		}
+		if newDB != session.ActiveDatabase {
+			session.ActiveDatabase = newDB
 			if err := cc.send(encodeParameterStatus(ParamDatabase, session.ActiveDatabase)); err != nil {
 				return
 			}

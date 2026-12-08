@@ -289,14 +289,25 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	}
 	numCols := len(headers)
 
+	// nulls marks SQL NULL cells, shown as a dim NULL. A text value that
+	// happens to read NULL is styled like any other text.
 	data := make([][]string, 0, len(res.Rows))
+	nulls := make([][]bool, 0, len(res.Rows))
 	for i, row := range res.Rows {
 		newRow := make([]string, 0, numCols)
+		nullRow := make([]bool, 0, numCols)
 		newRow = append(newRow, strconv.Itoa(i+1))
+		nullRow = append(nullRow, false)
 		for _, v := range row {
-			newRow = append(newRow, sanitizeLine(v))
+			if v.Valid {
+				newRow = append(newRow, sanitizeLine(v.String))
+			} else {
+				newRow = append(newRow, "NULL")
+			}
+			nullRow = append(nullRow, !v.Valid)
 		}
 		data = append(data, newRow)
+		nulls = append(nulls, nullRow)
 	}
 
 	widths, wasTruncated := computeColumnWidths(headers, data, availWidth, numCols)
@@ -304,7 +315,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 	rightAlign := make([]bool, numCols)
 	rightAlign[0] = true
 	for c := 1; c < numCols; c++ {
-		rightAlign[c] = isNumericColumn(data, c)
+		rightAlign[c] = isNumericColumn(data, nulls, c)
 	}
 
 	rendered := make([][]string, len(data))
@@ -330,11 +341,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 				return StyleHeader
 			}
 			isAltRow := row%2 == 1
-
-			var val string
-			if row >= 0 && row < len(rendered) && col >= 0 && col < len(rendered[row]) {
-				val = rendered[row][col]
-			}
+			isNull := row >= 0 && row < len(nulls) && col >= 0 && col < len(nulls[row]) && nulls[row][col]
 
 			var style lipgloss.Style
 			switch {
@@ -344,7 +351,7 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 				} else {
 					style = StyleRowNumCell
 				}
-			case val == "NULL":
+			case isNull:
 				if isAltRow {
 					style = StyleAltNullCell
 				} else {
@@ -380,11 +387,13 @@ func FormatResultTable(res *QueryResult, availWidth int) string {
 }
 
 // computeColumnWidths returns a per-column render width. If availWidth <= 0, columns
-// are sized to their natural content width (capped at maxColWidth). Otherwise widths
-// are scaled down so the table fits within availWidth; see shrinkWidths. The second
-// return value reports whether any shrinking occurred.
+// are sized to their full content width, for output that scrolls sideways. Otherwise
+// each column is capped at maxColWidth and widths are scaled down so the table fits
+// within availWidth; see shrinkWidths. The second return value reports whether any
+// column is narrower than its content.
 func computeColumnWidths(headers []string, data [][]string, availWidth, numCols int) ([]int, bool) {
 	natural := make([]int, numCols)
+	capped := false
 	for c := 0; c < numCols; c++ {
 		w := lipgloss.Width(headers[c])
 		for _, row := range data {
@@ -394,8 +403,9 @@ func computeColumnWidths(headers []string, data [][]string, availWidth, numCols 
 				}
 			}
 		}
-		if w > maxColWidth {
+		if availWidth > 0 && w > maxColWidth {
 			w = maxColWidth
+			capped = true
 		}
 		if w < minColWidth {
 			w = minColWidth
@@ -416,7 +426,7 @@ func computeColumnWidths(headers []string, data [][]string, availWidth, numCols 
 	overhead := (numCols + 1) + (numCols * 2)
 	budget := availWidth - overhead
 	if total <= budget {
-		return natural, false
+		return natural, capped
 	}
 	return shrinkWidths(natural, total, budget), true
 }
@@ -456,15 +466,15 @@ func shrinkWidths(natural []int, total, budget int) []int {
 }
 
 // isNumericColumn reports whether every non-null value in a column looks numeric,
-// used to right-align that column for readability.
-func isNumericColumn(data [][]string, col int) bool {
+// used to right-align that column for readability. nulls marks SQL NULL cells.
+func isNumericColumn(data [][]string, nulls [][]bool, col int) bool {
 	seenValue := false
-	for _, row := range data {
+	for r, row := range data {
 		if col >= len(row) {
 			continue
 		}
 		v := row[col]
-		if v == "" || v == "NULL" {
+		if v == "" || (r < len(nulls) && col < len(nulls[r]) && nulls[r][col]) {
 			continue
 		}
 		if !reNumeric.MatchString(v) {
@@ -728,7 +738,7 @@ func FormatHelpPanel(availWidth int) string {
 		{"Ctrl+C", "Discard the current input; quit when the input is empty"},
 		{"PgUp / PgDn, Shift+Up / Shift+Down", "Scroll the output by a page or a line"},
 		{"\\clear", "Clear TUI screen terminal output"},
-		{"PgUp / PgDn / Wheel", "Scroll output vertically (also Ctrl+U/D, Shift+↑/↓)"},
+		{"PgUp / PgDn / Wheel", "Scroll output vertically (also Shift+↑/↓)"},
 		{"Shift+← / →", "Scroll wide tables horizontally (or ←/→ on empty prompt)"},
 		{"\\q or exit", "Disconnect wire client and exit PenguinDB CLI"},
 	}

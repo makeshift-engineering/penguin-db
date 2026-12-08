@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/binary"
 	"io"
 	"net"
@@ -81,10 +82,14 @@ func TestParseDataRow(t *testing.T) {
 	tests := []struct {
 		name    string
 		payload []byte
-		want    []string
+		want    []sql.NullString
 		wantErr bool
 	}{
-		{name: "values and null", payload: dataRow([]byte("a"), nil, []byte("")), want: []string{"a", "NULL", ""}},
+		{
+			name:    "values and null",
+			payload: dataRow([]byte("a"), nil, []byte(""), []byte("NULL")),
+			want:    []sql.NullString{{String: "a", Valid: true}, {}, {String: "", Valid: true}, {String: "NULL", Valid: true}},
+		},
 		{name: "negative column count", payload: []byte{0xff, 0xff}, wantErr: true},
 		{name: "negative value length", payload: []byte{0, 1, 0xff, 0xff, 0xff, 0xfe}, wantErr: true},
 		{name: "value longer than payload", payload: []byte{0, 1, 0, 0, 0, 9, 'a'}, wantErr: true},
@@ -95,7 +100,7 @@ func TestParseDataRow(t *testing.T) {
 			got, err := parseDataRow(tt.payload)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("parseDataRow: want error, got %q", got)
+					t.Fatalf("parseDataRow: want error, got %+v", got)
 				}
 				return
 			}
@@ -103,11 +108,11 @@ func TestParseDataRow(t *testing.T) {
 				t.Fatalf("parseDataRow: %v", err)
 			}
 			if len(got) != len(tt.want) {
-				t.Fatalf("parseDataRow = %q, want %q", got, tt.want)
+				t.Fatalf("parseDataRow = %+v, want %+v", got, tt.want)
 			}
 			for i := range got {
 				if got[i] != tt.want[i] {
-					t.Fatalf("parseDataRow = %q, want %q", got, tt.want)
+					t.Fatalf("parseDataRow = %+v, want %+v", got, tt.want)
 				}
 			}
 		})
@@ -138,8 +143,59 @@ func TestExecuteQueryConnectFailureReturnsResult(t *testing.T) {
 	if err == nil {
 		t.Fatal("ExecuteQuery: want connection error")
 	}
-	if res == nil || res.Error == nil {
-		t.Fatalf("ExecuteQuery: want non-nil result carrying the error, got %+v", res)
+	if len(res) != 1 || res[0].Error == nil {
+		t.Fatalf("ExecuteQuery: want one result carrying the error, got %+v", res)
+	}
+}
+
+// rowDesc builds a RowDescription message for text columns with these names.
+func rowDesc(names ...string) []byte {
+	var b bytes.Buffer
+	_ = binary.Write(&b, binary.BigEndian, int16(len(names)))
+	for _, n := range names {
+		b.WriteString(n)
+		b.WriteByte(0)
+		_ = binary.Write(&b, binary.BigEndian, rowFieldInfo{TypeOID: 25, TypeSize: -1})
+	}
+	return frame(MsgRowDescription, b.Bytes())
+}
+
+func TestExecuteQueryKeepsStatementsApart(t *testing.T) {
+	reply := [][]byte{
+		rowDesc("id"),
+		frame(MsgDataRow, dataRow([]byte("1"))),
+		frame(MsgCommandComplete, []byte("SELECT 1\x00")),
+		paramStatus("database", "shop"),
+		frame(MsgCommandComplete, []byte("USE\x00")),
+		rowDesc("name", "email"),
+		frame(MsgDataRow, dataRow([]byte("a"), []byte("a@x"))),
+		frame(MsgDataRow, dataRow([]byte("b"), nil)),
+		frame(MsgCommandComplete, []byte("SELECT 2\x00")),
+		frame(MsgErrorResponse, []byte("SERROR\x00C42P01\x00Mno table\x00\x00")),
+		frame(MsgReadyForQuery, []byte{'I'}),
+	}
+	port, done := fakeServer(t, nil, reply)
+	c := NewPGClient("127.0.0.1", port, "", "")
+	defer func() { c.Close(); <-done }()
+
+	res, err := c.ExecuteQuery("SELECT id FROM a; USE shop; SELECT name, email FROM b; SELECT * FROM missing;")
+	if err == nil {
+		t.Fatal("want the error from the last statement")
+	}
+	if len(res) != 4 {
+		t.Fatalf("got %d results, want 4: %+v", len(res), res)
+	}
+	if len(res[0].Columns) != 1 || len(res[0].Rows) != 1 || res[0].CommandTag != "SELECT 1" || res[0].ActiveDatabase != "" {
+		t.Errorf("first result = %+v", res[0])
+	}
+	if res[1].Columns != nil || res[1].CommandTag != "USE" || res[1].ActiveDatabase != "shop" {
+		t.Errorf("USE result = %+v", res[1])
+	}
+	if len(res[2].Columns) != 2 || len(res[2].Rows) != 2 || res[2].CommandTag != "SELECT 2" || res[2].Rows[1][1].Valid {
+		t.Errorf("second SELECT result = %+v", res[2])
+	}
+	if res[3].Error != err || res[3].Columns != nil || res[3].Rows != nil {
+		t.Errorf("error result = %+v, returned error %v", res[3], err)
 	}
 }
 
@@ -221,7 +277,7 @@ func TestCloseInterruptsRunningQuery(t *testing.T) {
 	}
 
 	type outcome struct {
-		res *QueryResult
+		res []*QueryResult
 		err error
 	}
 	got := make(chan outcome, 1)
@@ -236,7 +292,7 @@ func TestCloseInterruptsRunningQuery(t *testing.T) {
 
 	select {
 	case o := <-got:
-		if o.err == nil || o.res == nil || o.res.Error == nil {
+		if o.err == nil || len(o.res) == 0 || o.res[len(o.res)-1].Error == nil {
 			t.Fatalf("ExecuteQuery after Close = %+v, %v; want a result carrying an error", o.res, o.err)
 		}
 	case <-time.After(5 * time.Second):
@@ -309,8 +365,11 @@ func TestActiveDatabaseFollowsServer(t *testing.T) {
 			if got := c.ActiveDatabase(); got != tt.wantConnect {
 				t.Errorf("after connect = %q, want %q", got, tt.wantConnect)
 			}
-			res, _ := c.ExecuteQuery("USE shop;")
-			if res.ActiveDatabase != tt.wantQuery || c.ActiveDatabase() != tt.wantQuery {
+			results, _ := c.ExecuteQuery("USE shop;")
+			if len(results) != 1 {
+				t.Fatalf("got %d results, want 1", len(results))
+			}
+			if res := results[0]; res.ActiveDatabase != tt.wantQuery || c.ActiveDatabase() != tt.wantQuery {
 				t.Errorf("after query = %q (client %q), want %q", res.ActiveDatabase, c.ActiveDatabase(), tt.wantQuery)
 			}
 			c.Close()

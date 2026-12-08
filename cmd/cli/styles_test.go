@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -49,6 +50,42 @@ func TestComputeColumnWidthsFitsBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestComputeColumnWidthsReportsCaps(t *testing.T) {
+	long := strings.Repeat("x", maxColWidth+20)
+	headers := []string{"#", "description"}
+	data := [][]string{{"1", long}}
+
+	// With no width limit the table scrolls sideways, so nothing is cut.
+	widths, truncated := computeColumnWidths(headers, data, 0, 2)
+	if widths[1] != len(long) || truncated {
+		t.Errorf("availWidth 0: widths %v truncated %v, want full width %d and no truncation", widths, truncated, len(long))
+	}
+
+	// Within a width the cap applies and is reported.
+	widths, truncated = computeColumnWidths(headers, data, 500, 2)
+	if widths[1] != maxColWidth || !truncated {
+		t.Errorf("availWidth 500: widths %v truncated %v, want cap %d and truncation", widths, truncated, maxColWidth)
+	}
+
+	res := &QueryResult{
+		Columns: []ColumnHeader{{Name: "description"}},
+		Rows:    [][]sql.NullString{{{String: long, Valid: true}}},
+	}
+	if out := FormatResultTable(res, 0); !strings.Contains(out, long) {
+		t.Error("table at natural width cut a long value")
+	}
+}
+
+func TestIsNumericColumnSkipsOnlySQLNull(t *testing.T) {
+	data := [][]string{{"1"}, {"NULL"}}
+	if !isNumericColumn(data, [][]bool{{false}, {true}}, 0) {
+		t.Error("a SQL NULL made the column non-numeric")
+	}
+	if isNumericColumn(data, [][]bool{{false}, {false}}, 0) {
+		t.Error("the text NULL was treated as a number")
 	}
 }
 
@@ -119,7 +156,7 @@ func TestSanitizeText(t *testing.T) {
 func TestFormatResultTableStripsEscapes(t *testing.T) {
 	res := &QueryResult{
 		Columns:    []ColumnHeader{{Name: "n\x1b]0;x\x07ame"}},
-		Rows:       [][]string{{"\x1b[2Jvalue"}},
+		Rows:       [][]sql.NullString{{{String: "\x1b[2Jvalue", Valid: true}}},
 		CommandTag: "SELECT 1",
 	}
 	out := FormatResultTable(res, 80)

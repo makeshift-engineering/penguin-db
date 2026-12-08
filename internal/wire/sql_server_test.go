@@ -355,6 +355,29 @@ func TestServer_ReportsActiveDatabase(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("DROP DATABASE of the active one reports none", func(t *testing.T) {
+		dropCat := catalog.NewEmptyCatalog()
+		dropCat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "shop"})
+		dropCat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "other"})
+		dropAddr, _ := startTestServerWith(t, executor.New(failingKV{}, dropCat), dropCat)
+		conn := dialTest(t, dropAddr)
+		writeStartupFrame(t, conn, ProtocolVersion3, startupParams("user", "u", "database", "shop"))
+		readUntilReady(t, conn)
+
+		// Dropping another database leaves the active one alone.
+		writeFrontendMsg(t, conn, MessageQuery, append([]byte("DROP DATABASE other;"), 0))
+		msgs := readUntilReady(t, conn)
+		if got, ok := paramValue(msgs, ParamDatabase); ok {
+			t.Errorf("DROP DATABASE other: unexpected report %q, messages %q", got, msgTypes(msgs))
+		}
+
+		writeFrontendMsg(t, conn, MessageQuery, append([]byte("DROP DATABASE shop;"), 0))
+		msgs = readUntilReady(t, conn)
+		if got, ok := paramValue(msgs, ParamDatabase); !ok || got != "" {
+			t.Fatalf("DROP DATABASE shop: reported %q (sent %v), messages %q", got, ok, msgTypes(msgs))
+		}
+	})
 }
 
 func TestServer_QueryCycle(t *testing.T) {
