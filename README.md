@@ -17,6 +17,20 @@ _Exposes operations over gRPC and supports prefix-range scans, write batching, a
 
 ---
 
+## Quick Start
+
+Needs Go and [Buf](https://buf.build/).
+
+```bash
+make
+```
+
+This builds everything, starts the storage node and the SQL gateway in the background, and opens the CLI. Quitting the CLI stops both servers; the storage node flushes to disk before it exits. Server logs are in `.run/storage.log` and `.run/gateway.log`.
+
+Ports, data directory and starting database can be overridden: `make PG_PORT=6000 STORAGE_PORT=6001 DATA_DIR=/tmp/pdb DB=shop`. To run the pieces in separate terminals, use `make storage`, `make gateway` and `make cli`. `make help` lists all targets.
+
+---
+
 ## 1. gRPC Code Generation
 
 The gRPC schemas are defined using Protocol Buffers version 3. We use [Buf](https://buf.build/) to manage, lint, and compile our `.proto` schemas.

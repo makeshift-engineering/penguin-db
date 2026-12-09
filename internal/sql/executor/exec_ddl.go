@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/encoding"
 	"github.com/makeshift-engineering/penguin-db/internal/bridge/kv"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/planner"
 )
 
@@ -51,6 +53,116 @@ func (e *Executor) execUseDatabase(_ context.Context, plan *planner.UseDatabaseP
 			ActiveDatabase: plan.Name,
 		},
 	}, nil
+}
+
+// execShowDatabases returns all databases sorted alphabetically.
+func (e *Executor) execShowDatabases() (*Result, error) {
+	dbs := e.catalog.ListDatabases()
+	names := make([]string, len(dbs))
+	for i, db := range dbs {
+		names[i] = db.Name
+	}
+	sort.Strings(names)
+
+	rows := make([][]any, len(names))
+	for i, name := range names {
+		rows[i] = []any{name}
+	}
+	return &Result{
+		Type:    ResultQuery,
+		Columns: []ColumnInfo{{Name: "Database", Type: ast.TypeVarchar}},
+		Rows:    rows,
+	}, nil
+}
+
+// execShowTables returns all tables in plan.Database sorted alphabetically.
+func (e *Executor) execShowTables(plan *planner.ShowTablesPlan) (*Result, error) {
+	tables, err := e.catalog.ListTables(plan.Database)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(tables))
+	for i, tbl := range tables {
+		names[i] = tbl.Name
+	}
+	sort.Strings(names)
+
+	rows := make([][]any, len(names))
+	for i, name := range names {
+		rows[i] = []any{name}
+	}
+	return &Result{
+		Type:    ResultQuery,
+		Columns: []ColumnInfo{{Name: fmt.Sprintf("Tables_in_%s", plan.Database), Type: ast.TypeVarchar}},
+		Rows:    rows,
+	}, nil
+}
+
+// execDescribeTable returns column metadata rows for plan.Schema.
+func (e *Executor) execDescribeTable(plan *planner.DescribeTablePlan) (*Result, error) {
+	cols := plan.Schema.ActiveColumns()
+	rows := make([][]any, 0, len(cols))
+	for _, col := range cols {
+		nullable := "YES"
+		if col.NotNull {
+			nullable = "NO"
+		}
+		key := ""
+		if col.PrimaryKey {
+			key = "PRI"
+		} else if col.Unique {
+			key = "UNI"
+		}
+		var defVal any
+		if col.DefaultValue != nil {
+			defVal = *col.DefaultValue
+		}
+		extra := ""
+		if col.ForeignKey != nil {
+			extra = fmt.Sprintf("REFERENCES %s.%s(%s)", col.ForeignKey.ReferencedDB, col.ForeignKey.ReferencedTable, col.ForeignKey.ReferencedColumn)
+		}
+		rows = append(rows, []any{col.Name, formatColumnType(col), nullable, key, defVal, extra})
+	}
+	return &Result{
+		Type: ResultQuery,
+		Columns: []ColumnInfo{
+			{Name: "Field", Type: ast.TypeVarchar},
+			{Name: "Type", Type: ast.TypeVarchar},
+			{Name: "Null", Type: ast.TypeVarchar},
+			{Name: "Key", Type: ast.TypeVarchar},
+			{Name: "Default", Type: ast.TypeVarchar},
+			{Name: "Extra", Type: ast.TypeVarchar},
+		},
+		Rows: rows,
+	}, nil
+}
+
+func formatColumnType(col catalog.ColumnMeta) string {
+	switch col.Type {
+	case ast.TypeInt:
+		return "INT"
+	case ast.TypeBigInt:
+		return "BIGINT"
+	case ast.TypeVarchar:
+		if col.VarcharLen != nil {
+			return fmt.Sprintf("VARCHAR(%d)", *col.VarcharLen)
+		}
+		return "VARCHAR"
+	case ast.TypeBoolean:
+		return "BOOLEAN"
+	case ast.TypeText:
+		return "TEXT"
+	case ast.TypeTimestamp:
+		return "TIMESTAMP"
+	case ast.TypeFloat:
+		return "FLOAT"
+	case ast.TypeDouble:
+		return "DOUBLE"
+	case ast.TypeDecimal:
+		return "DECIMAL"
+	default:
+		return "UNKNOWN"
+	}
 }
 
 // execDropDatabase executes a DROP DATABASE plan.

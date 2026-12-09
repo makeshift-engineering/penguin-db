@@ -8,6 +8,8 @@
 package parser
 
 import (
+	"strings"
+
 	"github.com/makeshift-engineering/penguin-db/internal/sql/ast"
 	"github.com/makeshift-engineering/penguin-db/internal/sql/utils"
 )
@@ -33,6 +35,17 @@ func (p *Parser) parseStatement() (ast.Statement, error) {
 		return p.parseAlterTableStatement()
 	case utils.TOKEN_USE:
 		return p.parseUseDatabaseStatement()
+	case utils.TOKEN_DESC:
+		return p.parseDescribeTableStatement()
+	case utils.TOKEN_IDENT:
+		// SHOW and DESCRIBE are not reserved, so tables and columns may still
+		// use those names. They only start a statement here.
+		switch {
+		case strings.EqualFold(p.current.Literal, "SHOW"):
+			return p.parseShowStatement()
+		case strings.EqualFold(p.current.Literal, "DESCRIBE"):
+			return p.parseDescribeTableStatement()
+		}
 	case utils.TOKEN_SELECT:
 		return p.parseSelectStatement()
 	case utils.TOKEN_INSERT:
@@ -41,14 +54,13 @@ func (p *Parser) parseStatement() (ast.Statement, error) {
 		return p.parseUpdateStatement()
 	case utils.TOKEN_DELETE:
 		return p.parseDeleteStatement()
-	default:
-		return nil, p.errorf(
-			p.current.Span,
-			CodeMalformedStatement,
-			"unexpected token %q: expected a statement keyword",
-			p.current.Literal,
-		)
 	}
+	return nil, p.errorf(
+		p.current.Span,
+		CodeMalformedStatement,
+		"unexpected token %q: expected a statement keyword",
+		p.current.Literal,
+	)
 }
 
 // parseCreateStatement peeks at the token following CREATE and dispatches.
@@ -137,6 +149,45 @@ func (p *Parser) parseUseDatabaseStatement() (*ast.UseDatabaseStmt, error) {
 	return &ast.UseDatabaseStmt{
 		StmtBase: p.stmtBase(start),
 		Name:     name,
+	}, nil
+}
+
+// parseShowStatement handles: SHOW DATABASES | SHOW TABLES
+func (p *Parser) parseShowStatement() (ast.Statement, error) {
+	start := p.currentStart()
+	p.advance() // consume SHOW
+	if p.current.Type == utils.TOKEN_IDENT {
+		switch {
+		case strings.EqualFold(p.current.Literal, "DATABASES"):
+			p.advance()
+			return &ast.ShowDatabasesStmt{StmtBase: p.stmtBase(start)}, nil
+		case strings.EqualFold(p.current.Literal, "TABLES"):
+			p.advance()
+			return &ast.ShowTablesStmt{StmtBase: p.stmtBase(start)}, nil
+		}
+	}
+	return nil, p.errorf(
+		p.current.Span,
+		CodeMalformedStatement,
+		"expected DATABASES or TABLES after SHOW, got %s (%q)",
+		p.current.Type, p.current.Literal,
+	)
+}
+
+// parseDescribeTableStatement handles: (DESCRIBE | DESC) [TABLE] QualifiedIdentifier
+func (p *Parser) parseDescribeTableStatement() (*ast.DescribeTableStmt, error) {
+	start := p.currentStart()
+	p.advance() // consume DESCRIBE or DESC
+	if p.current.Type == utils.TOKEN_TABLE {
+		p.advance()
+	}
+	table, err := p.parseQualifiedIdentifier()
+	if err != nil {
+		return nil, err
+	}
+	return &ast.DescribeTableStmt{
+		StmtBase: p.stmtBase(start),
+		Table:    table,
 	}, nil
 }
 

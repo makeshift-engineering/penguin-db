@@ -38,6 +38,22 @@ func (pc *planContext) planUseDatabase(stmt *ast.UseDatabaseStmt) (Plan, error) 
 	return &UseDatabasePlan{Name: stmt.Name}, nil
 }
 
+func (pc *planContext) planShowTables(stmt *ast.ShowTablesStmt) (Plan, error) {
+	db, err := pc.resolveDatabaseName("", stmt)
+	if err != nil {
+		return nil, err
+	}
+	return &ShowTablesPlan{Database: db}, nil
+}
+
+func (pc *planContext) planDescribeTable(stmt *ast.DescribeTableStmt) (Plan, error) {
+	meta, db, err := pc.resolveTableIdentifier(stmt.Table)
+	if err != nil {
+		return nil, err
+	}
+	return &DescribeTablePlan{Database: db, Table: meta.Name, Schema: meta}, nil
+}
+
 func (pc *planContext) planDropDatabase(stmt *ast.DropDatabaseStmt) (Plan, error) {
 	tables, err := pc.catalog.ListTables(stmt.Name)
 	if err != nil {

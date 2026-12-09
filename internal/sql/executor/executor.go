@@ -51,6 +51,12 @@ func (e *Executor) dispatchExecute(ctx context.Context, plan planner.Plan) (*Res
 		return e.execCreateDatabase(ctx, p)
 	case *planner.UseDatabasePlan:
 		return e.execUseDatabase(ctx, p)
+	case *planner.ShowDatabasesPlan:
+		return e.execShowDatabases()
+	case *planner.ShowTablesPlan:
+		return e.execShowTables(p)
+	case *planner.DescribeTablePlan:
+		return e.execDescribeTable(p)
 	case *planner.DropDatabasePlan:
 		return e.execDropDatabase(ctx, p)
 	case *planner.CreateTablePlan:

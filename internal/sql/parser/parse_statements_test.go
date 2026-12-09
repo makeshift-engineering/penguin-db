@@ -50,6 +50,41 @@ func TestParse_UseDatabase(t *testing.T) {
 	})
 }
 
+func TestParse_Show(t *testing.T) {
+	requireAST(t, "SHOW DATABASES;", &ast.Program{
+		Statements: []ast.Statement{&ast.ShowDatabasesStmt{}},
+	})
+	requireAST(t, "SHOW TABLES;", &ast.Program{
+		Statements: []ast.Statement{&ast.ShowTablesStmt{}},
+	})
+}
+
+func TestParse_Describe(t *testing.T) {
+	requireAST(t, "DESCRIBE users;", &ast.Program{
+		Statements: []ast.Statement{&ast.DescribeTableStmt{Table: &ast.Identifier{Name: "users"}}},
+	})
+	requireAST(t, "DESC shop.users;", &ast.Program{
+		Statements: []ast.Statement{&ast.DescribeTableStmt{Table: &ast.Identifier{Qualifier: "shop", Name: "users"}}},
+	})
+	requireAST(t, "describe show;", &ast.Program{
+		Statements: []ast.Statement{&ast.DescribeTableStmt{Table: &ast.Identifier{Name: "show"}}},
+	})
+}
+
+// TestParse_ShowDescribeNotReserved checks that SHOW and DESCRIBE stay usable
+// as table and column names.
+func TestParse_ShowDescribeNotReserved(t *testing.T) {
+	for _, q := range []string{
+		"CREATE TABLE show (describe TEXT, show INT);",
+		"SELECT show, describe FROM show WHERE describe = 'x';",
+		"INSERT INTO describe (show) VALUES (1);",
+	} {
+		if _, err := parseForTest(t, q); err != nil {
+			t.Errorf("%s: unexpected parse error: %v", q, err)
+		}
+	}
+}
+
 // TestParse_DropDatabase tests parsing of DROP DATABASE statements.
 func TestParse_DropDatabase(t *testing.T) {
 	tests := []struct {

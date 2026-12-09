@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"strings"
@@ -32,6 +33,10 @@ const (
 	// ioBufferSize is the size of the per-connection read and write buffers.
 	ioBufferSize = 32 * 1024
 )
+
+// ParamDatabase is the ParameterStatus key that reports the session's active
+// database. It is sent at startup and again whenever USE changes it.
+const ParamDatabase = "database"
 
 // Session encapsulates connection-scoped state for an active client connection.
 type Session struct {
@@ -381,7 +386,12 @@ func (s *Server) startSession(cc *clientConn, session *Session, minor int32, par
 	if session.User != "" {
 		msgs = append(msgs, encodeParameterStatus("session_authorization", session.User))
 	}
-	msgs = append(msgs, encodeReadyForQuery('I'))
+	// Report the database the session actually uses, empty when the startup
+	// one was not adopted, so a client never has to guess.
+	msgs = append(msgs,
+		encodeParameterStatus(ParamDatabase, session.ActiveDatabase),
+		encodeReadyForQuery('I'),
+	)
 	return cc.sendAndFlush(msgs...)
 }
 
@@ -454,12 +464,27 @@ func (s *Server) executeQuery(ctx context.Context, cc *clientConn, session *Sess
 
 		result, err := s.exec.Execute(ctx, plan)
 		if err != nil {
-			_ = cc.send(encodeRichErrorResponse(execErrToWireError(err)))
+			we := execErrToWireError(err)
+			if we.Code == "XX000" {
+				log.Printf("internal error executing query: %v", err)
+			}
+			_ = cc.send(encodeRichErrorResponse(we))
 			return
 		}
 
+		newDB := session.ActiveDatabase
 		if result.SessionUpdate != nil && result.SessionUpdate.ActiveDatabase != "" {
-			session.ActiveDatabase = result.SessionUpdate.ActiveDatabase
+			newDB = result.SessionUpdate.ActiveDatabase
+		}
+		// Dropping the database in use leaves the session without one.
+		if dp, ok := plan.(*planner.DropDatabasePlan); ok && !dp.NoOp && dp.Name == session.ActiveDatabase {
+			newDB = ""
+		}
+		if newDB != session.ActiveDatabase {
+			session.ActiveDatabase = newDB
+			if err := cc.send(encodeParameterStatus(ParamDatabase, session.ActiveDatabase)); err != nil {
+				return
+			}
 		}
 
 		if result.Type == executor.ResultQuery {

@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/makeshift-engineering/penguin-db/internal/bridge/catalog"
+	"github.com/makeshift-engineering/penguin-db/internal/sql/executor"
 )
 
 type mockListener struct {
@@ -113,11 +116,18 @@ func TestServer_HandleConnection_InvalidFrameLengthDoesNotPanic(t *testing.T) {
 // is enough for protocol paths that never plan a statement.
 func startTestServer(t *testing.T) (addr string, stop func()) {
 	t.Helper()
+	return startTestServerWith(t, nil, nil)
+}
+
+// startTestServerWith is startTestServer with an executor and catalog, for
+// statements that need no storage, such as USE.
+func startTestServerWith(t *testing.T, exec *executor.Executor, cat *catalog.Catalog) (addr string, stop func()) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	s := NewServer(l.Addr().String(), nil, nil)
+	s := NewServer(l.Addr().String(), exec, cat)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -285,6 +295,87 @@ func TestServer_Handshake(t *testing.T) {
 		writeStartupFrame(t, conn, 4<<16, startupParams("user", "u"))
 		if m := readBackendMsg(t, conn); m.typ != MessageErrorResponse || errorFieldValue(m.body, 'S') != "FATAL" {
 			t.Fatalf("expected a FATAL ErrorResponse, got %q %q", m.typ, m.body)
+		}
+	})
+}
+
+// paramValue returns the value of the ParameterStatus named key in msgs, and
+// whether one was sent.
+func paramValue(msgs []testMsg, key string) (string, bool) {
+	for _, m := range msgs {
+		if m.typ != MessageParameterStatus {
+			continue
+		}
+		parts := bytes.SplitN(m.body, []byte{0}, 3)
+		if len(parts) >= 2 && string(parts[0]) == key {
+			return string(parts[1]), true
+		}
+	}
+	return "", false
+}
+
+func TestServer_ReportsActiveDatabase(t *testing.T) {
+	cat := catalog.NewEmptyCatalog()
+	cat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "shop"})
+	cat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "other"})
+	addr, _ := startTestServerWith(t, executor.New(nil, cat), cat)
+
+	for _, tt := range []struct{ requested, want string }{
+		{"shop", "shop"},
+		{"testdb", ""},
+		{"", ""},
+	} {
+		t.Run("startup database "+tt.requested, func(t *testing.T) {
+			conn := dialTest(t, addr)
+			writeStartupFrame(t, conn, ProtocolVersion3, startupParams("user", "u", "database", tt.requested))
+			got, ok := paramValue(readUntilReady(t, conn), ParamDatabase)
+			if !ok || got != tt.want {
+				t.Fatalf("reported database = %q (sent %v), want %q", got, ok, tt.want)
+			}
+		})
+	}
+
+	t.Run("USE reports the new database once", func(t *testing.T) {
+		conn := dialTest(t, addr)
+		writeStartupFrame(t, conn, ProtocolVersion3, startupParams("user", "u", "database", "shop"))
+		readUntilReady(t, conn)
+
+		writeFrontendMsg(t, conn, MessageQuery, append([]byte("USE other;"), 0))
+		msgs := readUntilReady(t, conn)
+		if got, ok := paramValue(msgs, ParamDatabase); !ok || got != "other" {
+			t.Fatalf("USE other: reported %q (sent %v), messages %q", got, ok, msgTypes(msgs))
+		}
+
+		// Re-selecting the current database and a failed USE change nothing.
+		for _, q := range []string{"USE other;", "USE missing;"} {
+			writeFrontendMsg(t, conn, MessageQuery, append([]byte(q), 0))
+			msgs := readUntilReady(t, conn)
+			if got, ok := paramValue(msgs, ParamDatabase); ok {
+				t.Errorf("%s: unexpected report %q, messages %q", q, got, msgTypes(msgs))
+			}
+		}
+	})
+
+	t.Run("DROP DATABASE of the active one reports none", func(t *testing.T) {
+		dropCat := catalog.NewEmptyCatalog()
+		dropCat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "shop"})
+		dropCat.ApplyCreateDatabase(&catalog.DatabaseMeta{Name: "other"})
+		dropAddr, _ := startTestServerWith(t, executor.New(failingKV{}, dropCat), dropCat)
+		conn := dialTest(t, dropAddr)
+		writeStartupFrame(t, conn, ProtocolVersion3, startupParams("user", "u", "database", "shop"))
+		readUntilReady(t, conn)
+
+		// Dropping another database leaves the active one alone.
+		writeFrontendMsg(t, conn, MessageQuery, append([]byte("DROP DATABASE other;"), 0))
+		msgs := readUntilReady(t, conn)
+		if got, ok := paramValue(msgs, ParamDatabase); ok {
+			t.Errorf("DROP DATABASE other: unexpected report %q, messages %q", got, msgTypes(msgs))
+		}
+
+		writeFrontendMsg(t, conn, MessageQuery, append([]byte("DROP DATABASE shop;"), 0))
+		msgs = readUntilReady(t, conn)
+		if got, ok := paramValue(msgs, ParamDatabase); !ok || got != "" {
+			t.Fatalf("DROP DATABASE shop: reported %q (sent %v), messages %q", got, ok, msgTypes(msgs))
 		}
 	})
 }

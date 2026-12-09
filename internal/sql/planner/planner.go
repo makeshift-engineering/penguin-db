@@ -89,6 +89,12 @@ func (pc *planContext) planStatement(stmt ast.Statement) (Plan, error) {
 		return pc.planCreateDatabase(s)
 	case *ast.UseDatabaseStmt:
 		return pc.planUseDatabase(s)
+	case *ast.ShowDatabasesStmt:
+		return &ShowDatabasesPlan{}, nil
+	case *ast.ShowTablesStmt:
+		return pc.planShowTables(s)
+	case *ast.DescribeTableStmt:
+		return pc.planDescribeTable(s)
 	case *ast.DropDatabaseStmt:
 		return pc.planDropDatabase(s)
 	case *ast.CreateTableStmt:
