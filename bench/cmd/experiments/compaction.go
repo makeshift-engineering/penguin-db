@@ -90,9 +90,15 @@ func compactionOnce(c *csvFile, root string, threshold int, n uint64, valueSize,
 	readRNG := benchutil.NewRand(benchutil.DefaultSeed + 17)
 
 	sample := func(phase string) error {
+		// Write-side counters, disk usage and levels are read together,
+		// before the read sample, so they describe the same moment as wn.
+		at := time.Since(start)
 		wn := written.Load()
+		s := metrics.Snapshot()
+		sst, walDisk := dirBytes(dir)
+		l0, l1 := manifestLevels(dir)
 		userBytes := int64(wn) * int64(benchutil.KeySize+valueSize)
-		before := metrics.Snapshot()
+		before := s
 		var rec latency.Recorder
 		w := rec.NewWorker()
 		if wn > 0 {
@@ -106,16 +112,14 @@ func compactionOnce(c *csvFile, root string, threshold int, n uint64, valueSize,
 				}
 			}
 		}
-		s := metrics.Snapshot()
-		reads := s.Sub(&before)
-		sst, walDisk := dirBytes(dir)
-		l0, l1 := manifestLevels(dir)
+		afterReads := metrics.Snapshot()
+		reads := afterReads.Sub(&before)
 		lat := rec.Summarize()
 		spaceAmp := 0.0
 		if userBytes > 0 {
 			spaceAmp = float64(sst+walDisk) / float64(userBytes)
 		}
-		return c.row(itoa(threshold), phase, ftoa(time.Since(start).Seconds(), 1), itoa(wn), itoa(userBytes),
+		return c.row(itoa(threshold), phase, ftoa(at.Seconds(), 1), itoa(wn), itoa(userBytes),
 			itoa(s.WALBytes), itoa(s.FlushBytes), itoa(s.CompactionBytesWritten), itoa(s.CompactionBytesRead),
 			itoa(s.Compactions), ftoa(s.WriteAmplification(userBytes), 3), itoa(sst), itoa(walDisk), ftoa(spaceAmp, 3),
 			itoa(l0), itoa(l1), ftoa(reads.ReadAmplification(), 3), itoa(reads.ProbePercentile(1)),
