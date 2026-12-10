@@ -38,7 +38,7 @@ func main() {
 }
 
 func run() error {
-	target := flag.String("target", "grpc", "grpc or embedded")
+	target := flag.String("target", "grpc", "grpc (penguin-storage over loopback gRPC), embedded (penguin in process), pebble-tinycache or pebble-defaultcache")
 	storageBin := flag.String("storage-bin", "bin/penguin-storage", "penguin-storage binary for -target grpc")
 	root := flag.String("data-root", "", "parent of the data directory")
 	out := flag.String("out", "", "append a CSV row to out/kvload.csv")
@@ -64,6 +64,8 @@ func run() error {
 	switch *target {
 	case "embedded":
 		store, err = kv.OpenPenguin(kv.DefaultConfig(dir))
+	case "pebble-tinycache", "pebble-defaultcache":
+		store, err = kv.Open(*target, kv.DefaultConfig(dir))
 	case "grpc":
 		var p *proc.Process
 		p, err = proc.StartStorage(*storageBin, filepath.Join(dir, "data"), filepath.Join(dir, "storage.log"))
