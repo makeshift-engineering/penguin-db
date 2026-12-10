@@ -24,7 +24,13 @@ repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   fi
   echo "go_version: $(go version 2>/dev/null)"
   echo "gomaxprocs_env: ${GOMAXPROCS:-unset}"
-  echo "data_dir: $data_dir"
+  # The path itself is not recorded: it usually holds the user name. The disk
+  # and filesystem lines below describe where the data went.
+  if [ -n "${BENCH_DATA_DIR:-}" ]; then
+    echo "data_dir: set by BENCH_DATA_DIR"
+  else
+    echo "data_dir: system temp directory (BENCH_DATA_DIR unset)"
+  fi
 
   case "$(uname -s)" in
   Linux)

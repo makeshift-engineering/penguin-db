@@ -57,7 +57,8 @@ bash bench/scripts/capture-env.sh "$results/$tag.env.txt" "$data_dir"
 record() {
   local outfile=$1
   shift
-  printf '%s\n' "$*" >>"$results/$tag.commands.txt"
+  local cmd="$*"
+  printf '%s\n' "${cmd//$repo\//<repo>/}" >>"$results/$tag.commands.txt"
   "$@" 2>&1 | tee -a "$outfile"
 }
 
@@ -67,10 +68,11 @@ record() {
 # in normal builds.
 build_tools() {
   mkdir -p bin
-  go build -tags pprof -o bin/penguin-storage ./cmd/storage-node
-  go build -tags pprof -o bin/penguin-gateway ./cmd/gateway
+  # -trimpath keeps local source and module cache paths out of saved profiles.
+  go build -trimpath -tags pprof -o bin/penguin-storage ./cmd/storage-node
+  go build -trimpath -tags pprof -o bin/penguin-gateway ./cmd/gateway
   for t in experiments kvload sqlload ycsb engineload; do
-    (cd bench && go build -o ../bin/bench-$t ./cmd/$t)
+    (cd bench && go build -trimpath -o ../bin/bench-$t ./cmd/$t)
   done
 }
 
@@ -87,7 +89,9 @@ full)
   benchtime=${BENCHTIME:-1s}
   record "$results/$tag.micro.txt" \
     go test -run '^$' -bench "$filter" -benchmem -count="$count" -benchtime="$benchtime" -timeout 0 $pkgs
-  record "$results/$tag.benchstat.txt" benchstat "$results/$tag.micro.txt"
+  # benchstat prints its input paths in the table header; run it from the
+  # results directory so only file names appear.
+  (cd "$results" && record "$tag.benchstat.txt" benchstat "$tag.micro.txt")
   ;;
 compare)
   base_ref=${2:?usage: bench.sh compare BASE}
@@ -133,7 +137,7 @@ compare)
     (cd "$wt/head" && record "$results/$tag.head.txt" \
       go test -run '^$' -bench "$filter" -benchmem -count=1 -benchtime="$benchtime" -timeout 0 $pkgs)
   done
-  record "$results/$tag.benchstat.txt" benchstat "base=$results/$tag.base.txt" "head=$results/$tag.head.txt"
+  (cd "$results" && record "$tag.benchstat.txt" benchstat "base=$tag.base.txt" "head=$tag.head.txt")
   ;;
 experiments)
   # Phase 2 design experiments; sizes are the ones reported in docs/benchmarks.md.
