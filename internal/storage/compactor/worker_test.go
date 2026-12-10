@@ -525,3 +525,59 @@ func TestCompactor_NoEmptyFiles(t *testing.T) {
 		}
 	}
 }
+
+// bloomBlockSize returns the size in bytes of an SSTable's Bloom block, read
+// from the 25-byte footer (index offset, bloom offset, hashes, count, magic).
+func bloomBlockSize(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	const footerSize = 25
+	footer := data[len(data)-footerSize:]
+	bloomOffset := binary.LittleEndian.Uint64(footer[8:16])
+	return len(data) - footerSize - int(bloomOffset)
+}
+
+// TestCompactor_BloomBitsPerKey checks that output SSTables keep the default
+// 10 bits per key unless the benchmark option overrides it.
+func TestCompactor_BloomBitsPerKey(t *testing.T) {
+	const estimatedKeys = 1000
+	tests := []struct {
+		name      string
+		opts      []Option
+		wantBytes int
+	}{
+		{name: "default", wantBytes: estimatedKeys * 10 / 8},
+		{name: "zero keeps default", opts: []Option{WithBloomBitsPerKey(0)}, wantBytes: estimatedKeys * 10 / 8},
+		{name: "16 bits per key", opts: []Option{WithBloomBitsPerKey(16)}, wantBytes: estimatedKeys * 16 / 8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			in := filepath.Join(dir, "in.sst")
+			w, err := sstable.NewWriter(in, 10)
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			_ = w.Add([]byte("a"), []byte("1"), sstable.OpcodePut)
+			_ = w.Add([]byte("b"), []byte("2"), sstable.OpcodePut)
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			opts := append([]Option{WithEstimatedKeys(estimatedKeys)}, tt.opts...)
+			res, err := Run(&Task{InputFiles: []string{in}, FileIDs: []int{1}, OutputDirectory: dir, NextSegmentID: 10}, opts...)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if len(res.NewFilesCreated) != 1 {
+				t.Fatalf("expected 1 output file, got %d", len(res.NewFilesCreated))
+			}
+			if got := bloomBlockSize(t, res.NewFilesCreated[0]); got != tt.wantBytes {
+				t.Errorf("bloom block = %d bytes, want %d", got, tt.wantBytes)
+			}
+		})
+	}
+}

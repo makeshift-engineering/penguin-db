@@ -241,6 +241,7 @@ func (engine *dbEngine) runAndRegisterCompaction(inputFiles []string, fileIDs []
 		compactor.WithReadBufferSize(engine.opts.CompactionReadBufferSize),
 		compactor.WithEstimatedKeys(engine.opts.CompactionEstimatedKeys),
 		compactor.WithMaxSSTableSize(engine.opts.CompactionMaxSSTableSize),
+		compactor.WithBloomBitsPerKey(engine.opts.BloomBitsPerKey),
 	)
 
 	engine.mu.Lock()

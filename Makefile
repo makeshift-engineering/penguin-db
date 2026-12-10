@@ -67,11 +67,30 @@ test: gen ## Run all tests
 lint: gen ## Run golangci-lint
 	golangci-lint run ./...
 
+# Benchmarks. Raw output goes to bench/results/<date>-<commit>/; see
+# docs/benchmarks.md. BENCH_DATA_DIR picks the disk the engines write to.
+.PHONY: bench
+bench: ## Microbenchmarks, -count=10 -benchmem, summarised with benchstat
+	bash bench/scripts/bench.sh full
+
+.PHONY: bench-quick
+bench-quick: ## One short pass of every benchmark (smoke test)
+	bash bench/scripts/bench.sh quick
+
+.PHONY: bench-load
+bench-load: build ## End-to-end load against real processes
+	bash bench/scripts/bench.sh load
+
+.PHONY: bench-compare
+bench-compare: ## benchstat BASE vs HEAD in git worktrees (BASE=<ref>)
+	@test -n "$(BASE)" || { echo "usage: make bench-compare BASE=<ref>"; exit 2; }
+	bash bench/scripts/bench.sh compare $(BASE)
+
 .PHONY: clean
 clean: ## Remove bin/ and .run/ (keeps ./data)
 	rm -rf $(BIN_DIR) .run
 
 .PHONY: help
 help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-9s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-13s %s\n", $$1, $$2}'
 	@echo "Variables: PG_PORT=$(PG_PORT) STORAGE_PORT=$(STORAGE_PORT) DATA_DIR=$(DATA_DIR) DB=$(DB)"

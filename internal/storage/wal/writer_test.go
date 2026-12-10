@@ -1229,3 +1229,144 @@ func TestClose_DrainsInFlightBatches_Concurrent(t *testing.T) {
 		}
 	}
 }
+
+// TestSyncObserver_DefaultOptionsUnchanged checks that the benchmark hook is
+// off by default and that the other defaults keep their values.
+func TestSyncObserver_DefaultOptionsUnchanged(t *testing.T) {
+	opts := DefaultOptions()
+	if opts.SyncObserver != nil {
+		t.Error("DefaultOptions().SyncObserver should be nil")
+	}
+	if opts.SegmentSizeBytes != MaxSegmentSizeBytes || opts.BatchSizeBytes != MaxBatchSizeBytes || opts.IngestChannelCapacity != IngestChannelCapacity {
+		t.Errorf("DefaultOptions changed: %+v", opts)
+	}
+}
+
+// syncCounter records SyncObserver calls for the tests below.
+type syncCounter struct {
+	mu          sync.Mutex
+	batchSyncs  int
+	otherSyncs  int
+	tickets     int
+	bytes       int
+	maxPerBatch int
+}
+
+func (c *syncCounter) observe(tickets, bytes int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if tickets == 0 {
+		c.otherSyncs++
+		return
+	}
+	c.batchSyncs++
+	c.tickets += tickets
+	c.bytes += bytes
+	if tickets > c.maxPerBatch {
+		c.maxPerBatch = tickets
+	}
+}
+
+// appendConcurrently appends n records from n goroutines and fails on any error.
+func appendConcurrently(t *testing.T, w *LogWriter, n int) {
+	t.Helper()
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs <- w.Append(&Record{Opcode: OpcodePut, Key: []byte(fmt.Sprintf("k-%04d", idx)), Value: []byte("value")})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+}
+
+// TestSyncObserver_CountsEveryTicketAndByte checks that the observer sees each
+// acknowledged ticket exactly once and that the bytes it reports match the file.
+func TestSyncObserver_CountsEveryTicketAndByte(t *testing.T) {
+	dir := t.TempDir()
+	var c syncCounter
+	w, err := NewLogWriter(dir, 1, WithSyncObserver(c.observe))
+	if err != nil {
+		t.Fatalf("NewLogWriter: %v", err)
+	}
+	const n = 200
+	appendConcurrently(t, w, n)
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	info, err := os.Stat(filepath.Join(dir, "000001.wal"))
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if c.tickets != n {
+		t.Errorf("tickets observed = %d, want %d", c.tickets, n)
+	}
+	if int64(c.bytes) != info.Size() {
+		t.Errorf("bytes observed = %d, file size = %d", c.bytes, info.Size())
+	}
+	if c.batchSyncs < 1 || c.batchSyncs > n {
+		t.Errorf("batch fsyncs = %d, want between 1 and %d", c.batchSyncs, n)
+	}
+	if c.otherSyncs != 1 {
+		t.Errorf("non-batch fsyncs = %d, want 1 (the one in Close)", c.otherSyncs)
+	}
+}
+
+// TestSyncObserver_OneByteBatchDisablesGroupCommit checks that the existing
+// WithBatchSizeBytes(1) option already forces one ticket per fsync, which is
+// how benchmarks turn group commit off without a new knob.
+func TestSyncObserver_OneByteBatchDisablesGroupCommit(t *testing.T) {
+	dir := t.TempDir()
+	var c syncCounter
+	w, err := NewLogWriter(dir, 1, WithBatchSizeBytes(1), WithSyncObserver(c.observe))
+	if err != nil {
+		t.Fatalf("NewLogWriter: %v", err)
+	}
+	const n = 200
+	appendConcurrently(t, w, n)
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if c.maxPerBatch != 1 {
+		t.Errorf("max tickets per fsync = %d, want 1", c.maxPerBatch)
+	}
+	if c.batchSyncs != n {
+		t.Errorf("batch fsyncs = %d, want %d", c.batchSyncs, n)
+	}
+}
+
+// TestSyncObserver_ReportsRotation checks that the fsync done on segment
+// rotation is reported with zero tickets.
+func TestSyncObserver_ReportsRotation(t *testing.T) {
+	dir := t.TempDir()
+	var c syncCounter
+	w, err := NewLogWriter(dir, 1, WithSegmentSizeBytes(64), WithSyncObserver(c.observe))
+	if err != nil {
+		t.Fatalf("NewLogWriter: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if err := w.Append(&Record{Opcode: OpcodePut, Key: []byte(fmt.Sprintf("key-%d", i)), Value: make([]byte, 40)}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if c.batchSyncs != 4 {
+		t.Errorf("batch fsyncs = %d, want 4", c.batchSyncs)
+	}
+	// Two 56-byte frames overflow a 64-byte segment, so appends 2, 3 and 4
+	// rotate first; Close adds one more.
+	if c.otherSyncs != 4 {
+		t.Errorf("rotation and close fsyncs = %d, want 4", c.otherSyncs)
+	}
+}

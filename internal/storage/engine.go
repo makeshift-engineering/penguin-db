@@ -128,6 +128,14 @@ type Options struct {
 	CompactionMaxSSTableSize uint64
 	// AllowZeroMaxImmMemtables is a test-only flag to allow MaxImmMemtables to be 0.
 	AllowZeroMaxImmMemtables bool
+	// BloomBitsPerKey is a test and benchmark knob that sets the Bloom filter
+	// bits per key of flushed and compacted SSTables. Zero keeps the sstable
+	// package default (sstable.DefaultBloomBitsPerKey).
+	BloomBitsPerKey int
+	// DisableBloomFilter is a test and benchmark knob. When true, point reads
+	// skip the Bloom filter check and search every candidate SSTable. Filters
+	// are still written, so files stay compatible.
+	DisableBloomFilter bool
 }
 
 // DefaultOptions returns the standard parameters.
@@ -475,8 +483,8 @@ func (engine *dbEngine) recoverActiveState(recoveryMem *memtable.SkipList, manif
 }
 
 // writeMemTableToSSTableWithKeys dumps the contents of a MemTable SkipList to a new SSTable file with the given expected keys pre-allocation.
-func writeMemTableToSSTableWithKeys(path string, mem *memtable.SkipList, expectedKeys int) (*sstable.Reader, error) {
-	sstableWriter, err := sstable.NewWriter(path, expectedKeys)
+func writeMemTableToSSTableWithKeys(path string, mem *memtable.SkipList, expectedKeys int, writerOpts ...sstable.WriterOption) (*sstable.Reader, error) {
+	sstableWriter, err := sstable.NewWriter(path, expectedKeys, writerOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +517,16 @@ func (engine *dbEngine) writeMemTableToSSTable(path string, mem *memtable.SkipLi
 	if expectedKeys <= 0 {
 		expectedKeys = 10000
 	}
-	return writeMemTableToSSTableWithKeys(path, mem, expectedKeys)
+	return writeMemTableToSSTableWithKeys(path, mem, expectedKeys, engine.sstableWriterOptions()...)
+}
+
+// sstableWriterOptions returns the SSTable writer options derived from the
+// engine options. It is empty unless a test or benchmark knob is set.
+func (engine *dbEngine) sstableWriterOptions() []sstable.WriterOption {
+	if engine.opts.BloomBitsPerKey > 0 {
+		return []sstable.WriterOption{sstable.WithBloomBitsPerKey(engine.opts.BloomBitsPerKey)}
+	}
+	return nil
 }
 
 // Put writes a single key-value record to the engine.
@@ -834,7 +851,7 @@ func (engine *dbEngine) Get(key []byte) ([]byte, error) {
 		engine.unpinReaders(pinned)
 	}()
 
-	value, found, deleted, probed, err = searchLevels(level0, level1, key)
+	value, found, deleted, probed, err = searchLevels(level0, level1, key, !engine.opts.DisableBloomFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -1013,12 +1030,13 @@ func (engine *dbEngine) unpinReaders(pinned []*sstable.Reader) {
 
 // searchLevels searches L0 and L1 SSTable readers for a key.
 // Returns the value, whether it was found, whether it was deleted, the number
-// of files probed, and any I/O error.
-func searchLevels(level0, level1 []*sstable.Reader, key []byte) (value []byte, found, deleted bool, probed int, err error) {
+// of files probed, and any I/O error. When useBloom is false the Bloom filter
+// check is skipped and every candidate file is searched.
+func searchLevels(level0, level1 []*sstable.Reader, key []byte, useBloom bool) (value []byte, found, deleted bool, probed int, err error) {
 	// Search Level 0 SSTables (overlapping ranges, search newest to oldest).
 	for _, sstableReader := range level0 {
 		probed++
-		if sstableReader.BloomMayContain(key) {
+		if !useBloom || sstableReader.BloomMayContain(key) {
 			value, found, deleted, err = sstableReader.Get(key)
 			if err != nil {
 				return nil, false, false, probed, err
@@ -1038,7 +1056,7 @@ func searchLevels(level0, level1 []*sstable.Reader, key []byte) (value []byte, f
 			sstableReader := level1[index]
 			if bytes.Compare(sstableReader.MinKey(), key) <= 0 {
 				probed++
-				if sstableReader.BloomMayContain(key) {
+				if !useBloom || sstableReader.BloomMayContain(key) {
 					value, found, deleted, err = sstableReader.Get(key)
 					if err != nil {
 						return nil, false, false, probed, err
@@ -1079,6 +1097,9 @@ func createWALWriter(walDir string, segmentID int, walOptions wal.Options) (*wal
 	}
 	if walOptions.IngestChannelCapacity > 0 {
 		walOpts = append(walOpts, wal.WithIngestChannelCapacity(walOptions.IngestChannelCapacity))
+	}
+	if walOptions.SyncObserver != nil {
+		walOpts = append(walOpts, wal.WithSyncObserver(walOptions.SyncObserver))
 	}
 	return wal.NewLogWriter(walDir, segmentID, walOpts...)
 }

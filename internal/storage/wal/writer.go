@@ -72,6 +72,15 @@ type Options struct {
 	// IngestChannelCapacity is the number of in-flight uncommitted tickets that
 	// can queue in the ingestion channel before callers block.
 	IngestChannelCapacity int
+
+	// SyncObserver is a test and benchmark hook, nil by default. When set it is
+	// called after every successful fsync of a WAL segment file. For a group
+	// commit, tickets is the number of commit tickets the fsync made durable and
+	// bytes is the number of bytes written for them. For the fsyncs done on
+	// segment rotation and on Close, tickets and bytes are both 0. It runs on the
+	// batch worker goroutine, so it must be fast and must not call back into the
+	// writer.
+	SyncObserver func(tickets, bytes int)
 }
 
 // DefaultOptions returns the default configuration options for LogWriter.
@@ -104,6 +113,15 @@ func WithBatchSizeBytes(size int64) Option {
 func WithIngestChannelCapacity(capacity int) Option {
 	return func(o *Options) {
 		o.IngestChannelCapacity = capacity
+	}
+}
+
+// WithSyncObserver installs a hook that is called after every successful WAL
+// fsync. It is meant for tests and benchmarks that count fsyncs; see
+// Options.SyncObserver.
+func WithSyncObserver(observer func(tickets, bytes int)) Option {
+	return func(o *Options) {
+		o.SyncObserver = observer
 	}
 }
 
@@ -155,6 +173,7 @@ func (writer *LogWriter) rotateActiveFile() error {
 		if err := writer.activeFile.Sync(); err != nil {
 			return fmt.Errorf("failed to sync WAL segment %d during rotation: %w", writer.currentSegmentID, err)
 		}
+		writer.observeSync(0, 0)
 		if err := writer.activeFile.Close(); err != nil {
 			return fmt.Errorf("failed to close WAL segment %d during rotation: %w", writer.currentSegmentID, err)
 		}
@@ -402,6 +421,9 @@ func (writer *LogWriter) Close() error {
 
 		if writer.activeFile != nil {
 			syncErr := writer.activeFile.Sync()
+			if syncErr == nil {
+				writer.observeSync(0, 0)
+			}
 			fileCloseErr := writer.activeFile.Close()
 			closeErr = errors.Join(syncErr, fileCloseErr)
 		}
@@ -432,6 +454,7 @@ func (writer *LogWriter) writeAndSyncBatch(batch []*commitTicket, buffer []byte)
 
 	if err == nil {
 		writer.currentSizeBytes += int64(len(buffer))
+		writer.observeSync(len(batch), len(buffer))
 	} else {
 		slog.Debug("batch worker: fsync/write failed", "error", err)
 		writer.markTerminalError(err)
@@ -439,6 +462,13 @@ func (writer *LogWriter) writeAndSyncBatch(batch []*commitTicket, buffer []byte)
 
 	for _, ticket := range batch {
 		ticket.resultChan <- err
+	}
+}
+
+// observeSync reports a successful fsync to the optional SyncObserver.
+func (writer *LogWriter) observeSync(tickets, bytes int) {
+	if writer.options.SyncObserver != nil {
+		writer.options.SyncObserver(tickets, bytes)
 	}
 }
 
