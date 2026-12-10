@@ -6,7 +6,8 @@
 #   bench/scripts/bench.sh quick          one short pass of every microbenchmark plus an engineload smoke run
 #   bench/scripts/bench.sh full           microbenchmarks with -count=$BENCH_COUNT (default 10), summarised by benchstat
 #   bench/scripts/bench.sh compare BASE   benchstat of BASE against HEAD, each built in its own git worktree
-#   bench/scripts/bench.sh load           end-to-end load (added in Phase 3)
+#   bench/scripts/bench.sh experiments    Phase 2 design experiments (WAL group commit, Bloom, stalls, recovery, compaction, sparse index)
+#   bench/scripts/bench.sh load           end-to-end kvload, sqlload (penguin, and PostgreSQL if PENGUIN_PG_DSN is set) and YCSB
 #
 # Environment:
 #   BENCH_DATA_DIR   where engines write their data (default: system temp dir)
@@ -58,6 +59,19 @@ record() {
   shift
   printf '%s\n' "$*" >>"$results/$tag.commands.txt"
   "$@" 2>&1 | tee -a "$outfile"
+}
+
+# build_tools builds the servers (with the pprof endpoint compiled in) and the
+# bench load generators into bin/. Data directories come from the Go temp dir
+# set above. Pebble uses cgo when a working C compiler is present, as it does
+# in normal builds.
+build_tools() {
+  mkdir -p bin
+  go build -tags pprof -o bin/penguin-storage ./cmd/storage-node
+  go build -tags pprof -o bin/penguin-gateway ./cmd/gateway
+  for t in experiments kvload sqlload ycsb engineload; do
+    (cd bench && go build -o ../bin/bench-$t ./cmd/$t)
+  done
 }
 
 case "$mode" in
@@ -121,9 +135,31 @@ compare)
   done
   record "$results/$tag.benchstat.txt" benchstat "base=$results/$tag.base.txt" "head=$results/$tag.head.txt"
   ;;
+experiments)
+  # Phase 2 design experiments; sizes are the ones reported in docs/benchmarks.md.
+  build_tools
+  exp=bin/bench-experiments
+  record "$results/$tag.segids.txt" $exp segids -out "$results/$tag"
+  record "$results/$tag.walgc.txt" $exp walgc -out "$results/$tag"
+  record "$results/$tag.bloom.txt" $exp bloom -out "$results/$tag"
+  record "$results/$tag.stalls.txt" $exp stalls -out "$results/$tag"
+  record "$results/$tag.recovery.txt" $exp recovery -out "$results/$tag"
+  record "$results/$tag.compaction.txt" $exp compaction -out "$results/$tag" ${BENCH_COMPACTION_ARGS:-}
+  record "$results/$tag.sparse-index.txt" bash bench/scripts/sparse-index.sh "$results/$tag"
+  ;;
 load)
-  echo "bench-load: end-to-end load generators are added in Phase 3" >&2
-  exit 2
+  # Phase 3 and 4 end to end. PostgreSQL runs only when PENGUIN_PG_DSN is set.
+  build_tools
+  for target in embedded grpc; do
+    for conc in 1 16 64; do
+      record "$results/$tag.kvload.txt" bin/bench-kvload -target $target -concurrency $conc \n        -label "$target-c$conc" -out "$results/$tag" -storage-bin bin/penguin-storage
+    done
+  done
+  record "$results/$tag.sqlload.txt" bin/bench-sqlload -target penguin -out "$results/$tag" \n    -storage-bin bin/penguin-storage -gateway-bin bin/penguin-gateway -profile-seconds 5
+  if [ -n "${PENGUIN_PG_DSN:-}" ]; then
+    record "$results/$tag.sqlload.txt" bin/bench-sqlload -target postgres -label "${PENGUIN_PG_LABEL:-postgres}" -out "$results/$tag"
+  fi
+  record "$results/$tag.ycsb.txt" bin/bench-ycsb -out "$results/$tag" -storage-bin bin/penguin-storage \n    -stores "${BENCH_YCSB_STORES:-penguin-grpc,penguin,pebble-tinycache,pebble-defaultcache}"
   ;;
 *)
   sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
