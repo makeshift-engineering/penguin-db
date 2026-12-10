@@ -1,0 +1,80 @@
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  170836	      7722 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     651	   2070755 ns/op	 2700572 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.900s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  182828	      6760 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     778	   1985944 ns/op	 2700582 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.842s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  171862	      6808 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     762	   1591523 ns/op	 2700589 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.457s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  181867	      6497 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     805	   1667891 ns/op	 2700592 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.558s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  172412	      6894 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     469	   2461047 ns/op	 2700581 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.421s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  183717	      6484 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     818	   1578515 ns/op	 2700575 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	4.450s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  167779	      6742 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     670	   2242902 ns/op	 2700588 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	4.624s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  181642	      6761 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     704	   1801580 ns/op	 2700589 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.470s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  184152	      6630 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     832	   1595294 ns/op	 2700589 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.495s
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexGet-12     	  189348	      7111 ns/op	     136 B/op	       2 allocs/op
+BenchmarkSparseIndexOpen-12    	     540	   2160655 ns/op	 2700592 B/op	   35013 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	3.537s

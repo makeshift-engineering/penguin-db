@@ -1,0 +1,15 @@
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+                   │    dense     │               sparse                │
+                   │    sec/op    │   sec/op     vs base                │
+SparseIndexOpen-12   1303.0µ ± 1%   137.7µ ± 0%  -89.43% (p=0.000 n=20)
+
+                   │     dense     │                sparse                │
+                   │     B/op      │     B/op      vs base                │
+SparseIndexOpen-12   2637.3Ki ± 0%   227.6Ki ± 0%  -91.37% (p=0.000 n=20)
+
+                   │    dense     │               sparse                │
+                   │  allocs/op   │  allocs/op   vs base                │
+SparseIndexOpen-12   35.013k ± 0%   1.056k ± 0%  -96.98% (p=0.000 n=20)

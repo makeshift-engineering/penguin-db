@@ -1,0 +1,120 @@
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25848	    143057 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   23889	    151531 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25494	    142440 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   24523	    137342 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25644	    138348 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25689	    137605 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25336	    137821 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   23300	    137083 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25450	    137141 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25561	    138236 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25693	    136618 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25624	    136791 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25408	    137577 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25263	    137496 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25206	    136278 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25474	    137550 ns/op	  233075 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25518	    137816 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25550	    138326 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   23197	    144611 ns/op	  233074 B/op	    1056 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkSparseIndexOpen-12    	   25699	    138465 ns/op	  233074 B/op	    1056 allocs/op
+PASS

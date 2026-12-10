@@ -1,0 +1,5 @@
+dense=1c667f7^ (408945de66dcd64159f87af10aa01f8c3ba56809)
+sparse=1c667f7 (1c667f78dfad11ccbbc512b0b39520a791de44ea)
+experiment file: bench/experiments/sparseindex/sparseindex_exp_test.go (identical in both worktrees)
+rounds=10, interleaved dense then sparse, -count=1 -benchtime=1s each
+open rerun: prebuilt test binaries, 20 interleaved rounds, -test.benchtime 3s, Open only

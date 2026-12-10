@@ -1,0 +1,4 @@
+bin/bench-experiments compaction -out bench/results/2026-12-10-efa6c8b/phase2 -keys 10000019 -thresholds 2,4,8 -max-load-time 5m -max-settle-time 5m
+note: after the threshold 8 settled sample (log last written 14:44:54) engine.Close() had not returned by 14:54 (waiting on an in-flight full merge); the process was stopped by hand at 14:54. All CSV rows were already written. No settled row reached L0 <= threshold within the 5m settle cap.
+./bin/bench-experiments.exe recovery -out bench/results/2026-12-10-efa6c8b/phase2
+bash bench/scripts/sparse-index.sh bench/results/2026-12-10-efa6c8b/phase2

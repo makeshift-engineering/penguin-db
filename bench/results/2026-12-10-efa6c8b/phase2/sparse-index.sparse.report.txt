@@ -1,0 +1,7 @@
+entries_per_table=35000
+file_bytes=4375555
+index_entries=1030
+index_block_bytes=26780
+index_in_memory_bytes_estimate=49440
+heap_bytes_per_open_reader=156106
+heap_bytes_per_open_reader_note=includes the bloom filter copy (43750 bytes) and reader struct
