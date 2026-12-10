@@ -8,6 +8,7 @@
 #   bench/scripts/bench.sh compare BASE   benchstat of BASE against HEAD, each built in its own git worktree
 #   bench/scripts/bench.sh experiments    Phase 2 design experiments (WAL group commit, Bloom, stalls, recovery, compaction, sparse index)
 #   bench/scripts/bench.sh load           end-to-end kvload, sqlload (penguin, and PostgreSQL if PENGUIN_PG_DSN is set) and YCSB
+#   bench/scripts/bench.sh engines        penguin vs Pebble embedded, read ratios 0/0.5/0.95/1 at 1 and 16 clients, BENCH_REPS reps (default 3)
 #
 # Environment:
 #   BENCH_DATA_DIR   where engines write their data (default: system temp dir)
@@ -22,6 +23,7 @@ cd "$repo"
 
 mode=${1:-}
 count=${BENCH_COUNT:-10}
+exe=$(go env GOEXE)
 pkgs=${BENCH_PKGS:-./internal/storage/...}
 filter=${BENCH_FILTER:-.}
 
@@ -69,10 +71,10 @@ record() {
 build_tools() {
   mkdir -p bin
   # -trimpath keeps local source and module cache paths out of saved profiles.
-  go build -trimpath -tags pprof -o bin/penguin-storage ./cmd/storage-node
-  go build -trimpath -tags pprof -o bin/penguin-gateway ./cmd/gateway
+  go build -trimpath -tags pprof -o bin/penguin-storage$exe ./cmd/storage-node
+  go build -trimpath -tags pprof -o bin/penguin-gateway$exe ./cmd/gateway
   for t in experiments kvload sqlload ycsb engineload; do
-    (cd bench && go build -trimpath -o ../bin/bench-$t ./cmd/$t)
+    (cd bench && go build -trimpath -o ../bin/bench-$t$exe ./cmd/$t)
   done
 }
 
@@ -142,7 +144,7 @@ compare)
 experiments)
   # Phase 2 design experiments; sizes are the ones reported in docs/benchmarks.md.
   build_tools
-  exp=bin/bench-experiments
+  exp=bin/bench-experiments$exe
   record "$results/$tag.segids.txt" $exp segids -out "$results/$tag"
   record "$results/$tag.walgc.txt" $exp walgc -out "$results/$tag"
   record "$results/$tag.bloom.txt" $exp bloom -out "$results/$tag"
@@ -156,14 +158,35 @@ load)
   build_tools
   for target in embedded grpc; do
     for conc in 1 16 64; do
-      record "$results/$tag.kvload.txt" bin/bench-kvload -target $target -concurrency $conc \n        -label "$target-c$conc" -out "$results/$tag" -storage-bin bin/penguin-storage
+      record "$results/$tag.kvload.txt" bin/bench-kvload$exe -target $target -concurrency $conc \
+        -label "$target-c$conc" -out "$results/$tag" -storage-bin bin/penguin-storage$exe
     done
   done
-  record "$results/$tag.sqlload.txt" bin/bench-sqlload -target penguin -out "$results/$tag" \n    -storage-bin bin/penguin-storage -gateway-bin bin/penguin-gateway -profile-seconds 5
+  record "$results/$tag.sqlload.txt" bin/bench-sqlload$exe -target penguin -out "$results/$tag" \
+    -storage-bin bin/penguin-storage$exe -gateway-bin bin/penguin-gateway$exe -profile-seconds 5
   if [ -n "${PENGUIN_PG_DSN:-}" ]; then
-    record "$results/$tag.sqlload.txt" bin/bench-sqlload -target postgres -label "${PENGUIN_PG_LABEL:-postgres}" -out "$results/$tag"
+    # sqlload reads PENGUIN_PG_DSN itself, so the DSN is not written to commands.txt.
+    record "$results/$tag.sqlload.txt" bin/bench-sqlload$exe -target postgres \
+      -label "${PENGUIN_PG_LABEL:-postgres}" -out "$results/$tag"
   fi
-  record "$results/$tag.ycsb.txt" bin/bench-ycsb -out "$results/$tag" -storage-bin bin/penguin-storage \n    -stores "${BENCH_YCSB_STORES:-penguin-grpc,penguin,pebble-tinycache,pebble-defaultcache}"
+  record "$results/$tag.ycsb.txt" bin/bench-ycsb$exe -out "$results/$tag" -storage-bin bin/penguin-storage$exe \
+    -duration "${BENCH_YCSB_DURATION:-15s}" \
+    -stores "${BENCH_YCSB_STORES:-penguin-grpc,penguin,pebble-tinycache,pebble-defaultcache}"
+  ;;
+engines)
+  # Phase 4: penguin and Pebble embedded behind one KV interface, every write
+  # synced, BENCH_REPS repetitions of each point.
+  build_tools
+  for rep in $(seq 1 "${BENCH_REPS:-3}"); do
+    for rr in 0 0.5 0.95 1; do
+      for conc in 1 16; do
+        for target in embedded pebble-tinycache pebble-defaultcache; do
+          record "$results/$tag.kvload.txt" bin/bench-kvload$exe -target $target -concurrency $conc \
+            -read-ratio $rr -label "$target-r$rr-c$conc-rep$rep" -out "$results/$tag"
+        done
+      done
+    done
+  done
   ;;
 *)
   sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'

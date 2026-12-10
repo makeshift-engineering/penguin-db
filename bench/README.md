@@ -1,7 +1,7 @@
 # penguin-db benchmarks
 
-The full report lives in `docs/benchmarks.md` (written in the final phase). This
-file covers the layout and how to run things.
+The full report lives in `docs/benchmarks.md`. This file covers the layout and
+how to run things.
 
 ## Layout
 
@@ -12,7 +12,16 @@ file covers the layout and how to run things.
 | `bench/` (nested module, `bench/go.mod`) | Load generators, baselines and anything with heavy dependencies (HdrHistogram, and later Pebble, go-ycsb, pgx) | its own `go.mod`, `replace` to `../` |
 | `bench/internal/latency/` | HdrHistogram latency recorder (p50/p95/p99/p99.9/max, CDF CSV) with a high-resolution clock | HdrHistogram |
 | `bench/cmd/engineload/` | Load generator for the embedded engine; prints throughput, latency and engine counters | |
-| `bench/scripts/capture-env.sh` | Writes CPU, governor or power plan, RAM, disk, filesystem, kernel, Go and git details | bash; PowerShell on Windows |
+| `bench/cmd/experiments/` | Phase 2 design experiments: `walgc`, `bloom`, `compaction`, `stalls`, `recovery`, `segids` | |
+| `bench/cmd/kvload/` | KV load against penguin over gRPC, penguin embedded, or Pebble embedded | Pebble (cgo) |
+| `bench/cmd/ycsb/` | go-ycsb core workloads A, B, C, E, F against the same stores | go-ycsb |
+| `bench/cmd/sqlload/` | SQL workloads over the simple protocol against penguin-gateway or PostgreSQL, with optional CPU profiles | pgx |
+| `bench/cmd/pprofscrub/`, `bench/internal/profscrub/` | Remove the executable path and build ID (which hold local paths and the time zone on Windows) from saved profiles | google/pprof |
+| `bench/internal/kv/` | One KV interface over penguin (embedded and gRPC) and Pebble, with the comparison settings | |
+| `bench/experiments/sparseindex/` | Experiment file copied into worktrees of 1c667f7^ and 1c667f7 by `scripts/sparse-index.sh` | |
+| `bench/scripts/postgres.sh` | Throwaway PostgreSQL cluster with fsync on, default or 4 GB shared_buffers | a PostgreSQL install |
+| `bench/plot/plot.py`, `bench/plot/layers.py` | Charts for `docs/benchmarks.md`; per-layer CPU shares from profiles | Python 3, matplotlib; Go |
+| `bench/scripts/capture-env.sh` | Writes CPU, governor or power plan, RAM, disk, filesystem, kernel, Go and git details (not local paths) | bash; PowerShell on Windows |
 | `bench/scripts/bench.sh` | Runner behind the make targets | bash, `benchstat` |
 | `bench/results/<date>-<commit>/` | Raw output of every run, with its environment and exact commands | |
 
@@ -28,8 +37,20 @@ negative control: a module outside that path gets "use of internal package
 make bench-quick                 # smoke test: every microbenchmark once, plus a short engineload run
 make bench                       # microbenchmarks, -count=10 -benchmem, then benchstat
 make bench-compare BASE=<ref>    # benchstat BASE vs HEAD, each in a git worktree, runs interleaved
-make bench-load                  # end-to-end load (Phase 3)
+make bench-load                  # end-to-end load (Phase 3); PENGUIN_PG_DSN adds PostgreSQL
+bash bench/scripts/bench.sh experiments   # design experiments (Phase 2)
+bash bench/scripts/bench.sh engines       # penguin vs Pebble embedded (Phase 4)
+python bench/plot/plot.py bench/results docs/images/benchmarks
 ```
+
+Pebble needs cgo. On Windows, if cgo fails under Git Bash, build the tools
+from PowerShell with `CGO_ENABLED=1 go build -trimpath` (the commands are in
+each results directory's `commands.txt`).
+
+Results directories are committed, so nothing recorded may contain local
+paths: `commands.txt` writes the repository root as `<repo>`, benchstat runs
+from inside the results directory, binaries are built with `-trimpath`, and
+sqlload scrubs saved profiles.
 
 Without `make`, run `bash bench/scripts/bench.sh quick|full|compare <ref>|load`.
 Set `BENCH_DATA_DIR` to choose the disk the engines write to; every run gets a
