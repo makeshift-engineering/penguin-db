@@ -26,7 +26,7 @@ pkgs=${BENCH_PKGS:-./internal/storage/...}
 filter=${BENCH_FILTER:-.}
 
 dirty=""
-if [ -n "$(git status --porcelain)" ]; then
+if [ -n "$(git status --porcelain -- . ':(exclude)bench/results')" ]; then
   dirty="-dirty"
 fi
 results="$repo/bench/results/$(date +%F)-$(git rev-parse --short=7 HEAD)$dirty"

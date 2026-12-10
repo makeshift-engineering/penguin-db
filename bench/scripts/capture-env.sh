@@ -17,7 +17,7 @@ repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
   echo "captured_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "git_commit: $(git -C "$repo" rev-parse HEAD 2>/dev/null)"
   echo "git_branch: $(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null)"
-  if [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then
+  if [ -n "$(git -C "$repo" status --porcelain -- . ':(exclude)bench/results' 2>/dev/null)" ]; then
     echo "git_dirty: yes (uncommitted changes present; numbers may not match the commit)"
   else
     echo "git_dirty: no"

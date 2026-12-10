@@ -1,0 +1,3 @@
+go test -run ^$ -bench ^(BenchmarkMixed|BenchmarkSnapshot/create=after-write|BenchmarkWriteBatch/ops=(100|1000)|BenchmarkSkipList.*|BenchmarkRecordMarshal.*)$ -benchmem -count=20 -timeout 60m ./internal/storage/ ./internal/storage/memtable/ ./internal/storage/wal/
+go test -run ^$ -bench '^BenchmarkWriteBatch$/^ops=(100|1000)$' -benchmem -count=20 ./internal/storage/
+go test -run ^$ -bench '^BenchmarkSnapshot$/^create=after-write$' -benchmem -count=20 ./internal/storage/

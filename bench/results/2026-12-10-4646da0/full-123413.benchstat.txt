@@ -1,0 +1,259 @@
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+                                   │ full-123413.micro.txt │
+                                   │        sec/op         │
+Put/order=sequential/value=16-12              853.6µ ±  2%
+Put/order=sequential/value=100-12             841.5µ ±  2%
+Put/order=sequential/value=1024-12            844.3µ ±  1%
+Put/order=sequential/value=4096-12            846.5µ ±  5%
+Put/order=random/value=16-12                  847.6µ ±  4%
+Put/order=random/value=100-12                 849.1µ ±  6%
+Put/order=random/value=1024-12                868.8µ ±  6%
+Put/order=random/value=4096-12                876.5µ ±  3%
+PutParallel/writers=1-12                      855.1µ ±  6%
+PutParallel/writers=4-12                      836.7µ ±  1%
+PutParallel/writers=16-12                     830.7µ ±  2%
+PutParallel/writers=64-12                     835.5µ ±  0%
+WriteBatch/ops=1-12                           836.5µ ±  1%
+WriteBatch/ops=10-12                          837.0µ ±  2%
+WriteBatch/ops=100-12                         936.4µ ±  7%
+WriteBatch/ops=1000-12                        4.035m ±  8%
+GetHit/where=memtable-12                      328.9n ±  3%
+GetHit/where=L0-12                            80.57µ ±  2%
+GetHit/where=compacted-12                     79.77µ ±  4%
+GetMiss/bloom=true-12                         113.4µ ±  3%
+GetMiss/bloom=false-12                        361.3µ ±  3%
+ScanPrefix/rows=10-12                         107.8µ ±  3%
+ScanPrefix/rows=1000-12                       233.9µ ±  7%
+ScanPrefix/rows=100000-12                     18.26m ±  5%
+Snapshot/create=empty-memtable-12             347.2n ±  3%
+Snapshot/create=after-write-12                18.08m ± 11%
+Snapshot/get/live=0-12                        77.51µ ±  5%
+Snapshot/get/live=100-12                      80.73µ ±  4%
+Mixed/read=50%-12                             506.0µ ± 14%
+Mixed/read=95%-12                             60.42µ ±  8%
+geomean                                       348.0µ
+
+                                   │ full-123413.micro.txt │
+                                   │          B/s          │
+Put/order=sequential/value=16-12              39.06Ki ± 0%
+Put/order=sequential/value=100-12             136.7Ki ± 0%
+Put/order=sequential/value=1024-12            1.173Mi ± 2%
+Put/order=sequential/value=4096-12            4.635Mi ± 5%
+Put/order=random/value=16-12                  39.06Ki ± 0%
+Put/order=random/value=100-12                 136.7Ki ± 7%
+Put/order=random/value=1024-12                1.140Mi ± 5%
+Put/order=random/value=4096-12                4.473Mi ± 3%
+PutParallel/writers=1-12                      131.8Ki ± 4%
+PutParallel/writers=4-12                      136.7Ki ± 0%
+PutParallel/writers=16-12                     136.7Ki ± 0%
+PutParallel/writers=64-12                     136.7Ki ± 0%
+WriteBatch/ops=1-12                           136.7Ki ± 0%
+WriteBatch/ops=10-12                          1.326Mi ± 2%
+WriteBatch/ops=100-12                         11.82Mi ± 7%
+WriteBatch/ops=1000-12                        27.41Mi ± 8%
+geomean                                       506.0Ki
+
+                                   │ full-123413.micro.txt │
+                                   │         B/op          │
+Put/order=sequential/value=16-12             670.0 ±  4%
+Put/order=sequential/value=100-12            826.0 ±  0%
+Put/order=sequential/value=1024-12         2.824Ki ±  0%
+Put/order=sequential/value=4096-12         10.42Ki ±  0%
+Put/order=random/value=16-12                 665.5 ±  0%
+Put/order=random/value=100-12                826.0 ±  0%
+Put/order=random/value=1024-12             2.824Ki ±  0%
+Put/order=random/value=4096-12             10.44Ki ±  0%
+PutParallel/writers=1-12                     825.0 ±  0%
+PutParallel/writers=4-12                     829.0 ±  1%
+PutParallel/writers=16-12                    831.5 ±  0%
+PutParallel/writers=64-12                    832.0 ±  1%
+WriteBatch/ops=1-12                          826.0 ±  0%
+WriteBatch/ops=10-12                       7.202Ki ±  0%
+WriteBatch/ops=100-12                      104.7Ki ±  0%
+WriteBatch/ops=1000-12                     16.37Mi ± 13%
+GetHit/where=memtable-12                     0.000 ±  0%
+GetHit/where=L0-12                           443.0 ±  0%
+GetHit/where=compacted-12                    539.0 ±  0%
+GetMiss/bloom=true-12                        409.0 ±  0%
+GetMiss/bloom=false-12                     1.003Ki ±  0%
+ScanPrefix/rows=10-12                      67.96Ki ±  0%
+ScanPrefix/rows=1000-12                    199.6Ki ±  0%
+ScanPrefix/rows=100000-12                  13.43Mi ±  0%
+Snapshot/create=empty-memtable-12            496.0 ±  0%
+Snapshot/create=after-write-12             2.739Mi ±  6%
+Snapshot/get/live=0-12                       539.0 ±  0%
+Snapshot/get/live=100-12                     539.0 ±  0%
+Mixed/read=50%-12                          4.358Mi ±  7%
+Mixed/read=95%-12                          339.4Ki ± 14%
+geomean                                                  ¹
+¹ summaries must be >0 to compute geomean
+
+                                   │ full-123413.micro.txt │
+                                   │       allocs/op       │
+Put/order=sequential/value=16-12              16.00 ± 0%
+Put/order=sequential/value=100-12             16.00 ± 0%
+Put/order=sequential/value=1024-12            18.00 ± 0%
+Put/order=sequential/value=4096-12            23.00 ± 0%
+Put/order=random/value=16-12                  16.00 ± 0%
+Put/order=random/value=100-12                 16.00 ± 0%
+Put/order=random/value=1024-12                18.00 ± 0%
+Put/order=random/value=4096-12                23.00 ± 0%
+PutParallel/writers=1-12                      16.00 ± 0%
+PutParallel/writers=4-12                      16.00 ± 0%
+PutParallel/writers=16-12                     16.00 ± 0%
+PutParallel/writers=64-12                     16.00 ± 0%
+WriteBatch/ops=1-12                           16.00 ± 0%
+WriteBatch/ops=10-12                          112.0 ± 0%
+WriteBatch/ops=100-12                        1.338k ± 1%
+WriteBatch/ops=1000-12                       14.42k ± 1%
+GetHit/where=memtable-12                      0.000 ± 0%
+GetHit/where=L0-12                            21.00 ± 0%
+GetHit/where=compacted-12                     21.00 ± 0%
+GetMiss/bloom=true-12                         28.00 ± 0%
+GetMiss/bloom=false-12                        86.00 ± 0%
+ScanPrefix/rows=10-12                         69.00 ± 0%
+ScanPrefix/rows=1000-12                      3.047k ± 0%
+ScanPrefix/rows=100000-12                    300.1k ± 0%
+Snapshot/create=empty-memtable-12             5.000 ± 0%
+Snapshot/create=after-write-12                217.0 ± 4%
+Snapshot/get/live=0-12                        21.00 ± 0%
+Snapshot/get/live=100-12                      21.00 ± 0%
+Mixed/read=50%-12                             158.0 ± 6%
+Mixed/read=95%-12                             30.00 ± 3%
+geomean                                                  ¹
+¹ summaries must be >0 to compute geomean
+
+                          │ full-123413.micro.txt │
+                          │       fsyncs/op       │
+PutParallel/writers=1-12               1.000 ± 0%
+PutParallel/writers=4-12               1.000 ± 0%
+PutParallel/writers=16-12              1.000 ± 0%
+PutParallel/writers=64-12              1.000 ± 0%
+geomean                                1.000
+
+                       │ full-123413.micro.txt │
+                       │        sec/key        │
+WriteBatch/ops=1-12                836.5µ ± 1%
+WriteBatch/ops=10-12               83.70µ ± 2%
+WriteBatch/ops=100-12              9.364µ ± 7%
+WriteBatch/ops=1000-12             4.035µ ± 8%
+geomean                            40.33µ
+
+                          │ full-123413.micro.txt │
+                          │    files-probed/op    │
+GetHit/where=memtable-12             0.000 ± 0%
+GetHit/where=L0-12                   4.084 ± 0%
+GetHit/where=compacted-12            1.000 ± 0%
+geomean                                         ¹
+¹ summaries must be >0 to compute geomean
+
+                          │ full-123413.micro.txt │
+                          │        sec/row        │
+ScanPrefix/rows=10-12                 10.78µ ± 3%
+ScanPrefix/rows=1000-12               233.8n ± 7%
+ScanPrefix/rows=100000-12             182.7n ± 5%
+geomean                               772.3n
+
+                  │ full-123413.micro.txt │
+                  │    write-fraction     │
+Mixed/read=50%-12             509.3m ± 0%
+Mixed/read=95%-12             50.43m ± 1%
+geomean                       160.3m
+
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/memtable
+                  │ full-123413.micro.txt │
+                  │        sec/op         │
+SkipListInsert-12            907.4n ± 14%
+SkipListGet-12               451.1n ±  6%
+SkipListSeek-12              517.4n ±  8%
+geomean                      596.1n
+
+                  │ full-123413.micro.txt │
+                  │         B/op          │
+SkipListInsert-12            184.0 ± 0%
+SkipListGet-12               0.000 ± 0%
+SkipListSeek-12              80.00 ± 0%
+geomean                                 ¹
+¹ summaries must be >0 to compute geomean
+
+                  │ full-123413.micro.txt │
+                  │       allocs/op       │
+SkipListInsert-12            7.000 ± 0%
+SkipListGet-12               0.000 ± 0%
+SkipListSeek-12              1.000 ± 0%
+geomean                                 ¹
+¹ summaries must be >0 to compute geomean
+
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/sstable
+                                 │ full-123413.micro.txt │
+                                 │        sec/op         │
+WriterBuild-12                               14.84m ± 3%
+ReaderGet/hit=true-12                        84.17µ ± 2%
+ReaderGet/hit=false-12                       88.10µ ± 1%
+BloomMayContain/present=true-12              30.08n ± 4%
+BloomMayContain/present=false-12             35.25n ± 5%
+geomean                                      10.31µ
+
+               │ full-123413.micro.txt │
+               │          B/s          │
+WriterBuild-12            261.0Mi ± 3%
+
+                                 │ full-123413.micro.txt │
+                                 │         B/op          │
+WriterBuild-12                            2.504Mi ± 0%
+ReaderGet/hit=true-12                       317.0 ± 0%
+ReaderGet/hit=false-12                      215.0 ± 0%
+BloomMayContain/present=true-12             0.000 ± 0%
+BloomMayContain/present=false-12            0.000 ± 0%
+geomean                                                ¹
+¹ summaries must be >0 to compute geomean
+
+                                 │ full-123413.micro.txt │
+                                 │       allocs/op       │
+WriterBuild-12                             107.1k ± 0%
+ReaderGet/hit=true-12                       19.00 ± 0%
+ReaderGet/hit=false-12                      19.00 ± 0%
+BloomMayContain/present=true-12             0.000 ± 0%
+BloomMayContain/present=false-12            0.000 ± 0%
+geomean                                                ¹
+¹ summaries must be >0 to compute geomean
+
+               │ full-123413.micro.txt │
+               │       sec/entry       │
+WriterBuild-12             423.9n ± 3%
+
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage/wal
+                            │ full-123413.micro.txt │
+                            │        sec/op         │
+RecordMarshal/value=16-12               51.77n ± 7%
+RecordMarshal/value=100-12              90.89n ± 2%
+RecordMarshal/value=1024-12             368.0n ± 6%
+RecordMarshal/value=4096-12             1.143µ ± 7%
+geomean                                 210.9n
+
+                            │ full-123413.micro.txt │
+                            │          B/s          │
+RecordMarshal/value=16-12              589.6Mi ± 7%
+RecordMarshal/value=100-12             1.189Gi ± 2%
+RecordMarshal/value=1024-12            2.632Gi ± 6%
+RecordMarshal/value=4096-12            3.351Gi ± 7%
+geomean                                1.567Gi
+
+                            │ full-123413.micro.txt │
+                            │         B/op          │
+RecordMarshal/value=16-12                48.00 ± 0%
+RecordMarshal/value=100-12               128.0 ± 0%
+RecordMarshal/value=1024-12            1.125Ki ± 0%
+RecordMarshal/value=4096-12            4.750Ki ± 0%
+geomean                                  430.7
+
+                            │ full-123413.micro.txt │
+                            │       allocs/op       │
+RecordMarshal/value=16-12                1.000 ± 0%
+RecordMarshal/value=100-12               1.000 ± 0%
+RecordMarshal/value=1024-12              1.000 ± 0%
+RecordMarshal/value=4096-12              1.000 ± 0%
+geomean                                  1.000
