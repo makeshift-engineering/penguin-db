@@ -1,0 +1,408 @@
+target=embedded concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11656 ops_per_sec=1165.6 reads=0 writes=11656
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11656 mean=855.732µs p50=825.343µs p95=1.015807ms p99=1.374207ms p99.9=4.321279ms max=23.969791ms
+15:43:10 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11694 ops_per_sec=1169.4 reads=0 writes=11694
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11694 mean=854.084µs p50=805.375µs p95=920.063µs p99=1.357823ms p99.9=5.025791ms max=187.826175ms
+15:43:20 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=11705 ops_per_sec=1170.4 reads=0 writes=11705
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11705 mean=852.623µs p50=803.839µs p95=926.719µs p99=1.376255ms p99.9=4.939775ms max=125.108223ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.013s ops=11797 ops_per_sec=1178.2 reads=0 writes=11797
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11797 mean=13.559593ms p50=13.033471ms p95=15.671295ms p99=20.316159ms p99.9=46.989311ms max=47.185919ms
+15:43:48 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.029s ops=74891 ops_per_sec=7467.7 reads=0 writes=74891
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=74891 mean=2.139581ms p50=1.629183ms p95=2.230271ms p99=2.985983ms p99.9=117.702655ms max=274.989055ms
+15:43:59 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=94559 ops_per_sec=9454.5 reads=0 writes=94559
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=94559 mean=1.690586ms p50=1.622015ms p95=1.886207ms p99=2.498559ms p99.9=8.511487ms max=40.009727ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.135s ops=22202 ops_per_sec=2190.7 reads=11037 writes=11165
+read_latency: count=11037 mean=93.055µs p50=88.703µs p95=214.015µs p99=305.663µs p99.9=416.511µs max=1.300479ms
+write_latency: count=11165 mean=814.53µs p50=790.527µs p95=980.479µs p99=1.366015ms p99.9=5.591039ms max=147.193855ms
+15:44:25 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=4875 ops_per_sec=487.5 reads=2388 writes=2487
+read_latency: count=2388 mean=45.565µs p50=37.023µs p95=106.751µs p99=194.047µs p99.9=320.255µs max=1.307647ms
+write_latency: count=2487 mean=3.975354ms p50=824.831µs p95=1.711103ms p99=99.221503ms p99.9=219.807743ms max=295.174143ms
+15:44:36 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=23668 ops_per_sec=2366.7 reads=11745 writes=11923
+read_latency: count=11745 mean=34.614µs p50=32.303µs p95=60.031µs p99=100.927µs p99.9=185.343µs max=5.079039ms
+write_latency: count=11923 mean=803.19µs p50=787.455µs p95=910.847µs p99=1.186815ms p99.9=4.358143ms max=26.492927ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.013s ops=23003 ops_per_sec=2297.3 reads=11447 writes=11556
+read_latency: count=11447 mean=89.302µs p50=84.863µs p95=185.087µs p99=292.095µs p99.9=633.343µs max=2.069503ms
+write_latency: count=11556 mean=13.745243ms p50=13.172735ms p95=16.236543ms p99=23.019519ms p99.9=46.530559ms max=47.644671ms
+15:44:57 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.022s ops=140840 ops_per_sec=14052.5 reads=69934 writes=70906
+read_latency: count=69934 mean=36.097µs p50=31.103µs p95=74.943µs p99=109.119µs p99.9=199.551µs max=2.998271ms
+write_latency: count=70906 mean=2.222949ms p50=1.619967ms p95=2.287615ms p99=3.928063ms p99.9=98.893823ms max=326.369279ms
+15:45:07 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=186270 ops_per_sec=18624.1 reads=92487 writes=93783
+read_latency: count=92487 mean=34.209µs p50=29.903µs p95=70.143µs p99=98.111µs p99.9=153.215µs max=2.256895ms
+write_latency: count=93783 mean=1.670523ms p50=1.608703ms p95=2.026495ms p99=2.863103ms p99.9=6.631423ms max=41.320447ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=85100 ops_per_sec=8509.1 reads=80877 writes=4223
+read_latency: count=80877 mean=83.931µs p50=78.527µs p95=193.663µs p99=285.439µs p99.9=415.743µs max=4.059135ms
+write_latency: count=4223 mean=750.86µs p50=662.015µs p95=975.359µs p99=1.442815ms p99.9=7.217151ms max=22.495231ms
+15:45:34 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=184499 ops_per_sec=18449.8 reads=175302 writes=9197
+read_latency: count=175302 mean=20.526µs p50=19.503µs p95=30.815µs p99=43.903µs p99.9=105.343µs max=651.775µs
+write_latency: count=9197 mean=689.895µs p50=649.215µs p95=819.711µs p99=953.855µs p99.9=4.726783ms max=23.642111ms
+15:45:44 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.006s ops=137086 ops_per_sec=13700.1 reads=130235 writes=6851
+read_latency: count=130235 mean=20.989µs p50=19.615µs p95=31.711µs p99=48.223µs p99.9=115.263µs max=2.521087ms
+write_latency: count=6851 mean=1.055183ms p50=657.407µs p95=877.567µs p99=1.300479ms p99.9=104.988671ms max=177.602559ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=97320 ops_per_sec=9729.9 reads=92503 writes=4817
+read_latency: count=92503 mean=968.384µs p50=374.015µs p95=3.704831ms p99=5.488639ms p99.9=7.811071ms max=13.033471ms
+write_latency: count=4817 mean=14.576905ms p50=1.885183ms p95=93.323263ms p99=104.726527ms p99.9=197.918719ms max=199.884799ms
+15:46:06 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=664108 ops_per_sec=66405.9 reads=630754 writes=33354
+read_latency: count=630754 mean=49.528µs p50=39.103µs p95=117.759µs p99=194.303µs p99.9=428.031µs max=6.946815ms
+write_latency: count=33354 mean=3.846259ms p50=1.489919ms p95=2.648063ms p99=100.270079ms p99.9=124.256255ms max=261.488639ms
+15:46:17 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.003s ops=395098 ops_per_sec=39496.7 reads=375183 writes=19915
+read_latency: count=375183 mean=45.071µs p50=37.215µs p95=102.207µs p99=155.903µs p99.9=297.215µs max=4.218879ms
+write_latency: count=19915 mean=7.171365ms p50=1.498111ms p95=88.473599ms p99=99.614719ms p99.9=218.234879ms max=601.882623ms
+target=embedded concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=118130 ops_per_sec=11812.5 reads=118130 writes=0
+read_latency: count=118130 mean=84.221µs p50=77.759µs p95=196.735µs p99=297.983µs p99.9=465.919µs max=6.000639ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:46:41 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=495641 ops_per_sec=49562.3 reads=495641 writes=0
+read_latency: count=495641 mean=19.925µs p50=18.607µs p95=28.703µs p99=43.903µs p99.9=177.535µs max=4.284415ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:46:51 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=522165 ops_per_sec=52215.6 reads=522165 writes=0
+read_latency: count=522165 mean=18.92µs p50=18.015µs p95=26.207µs p99=37.727µs p99.9=151.167µs max=5.283839ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+target=embedded concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=143234 ops_per_sec=14322.8 reads=143234 writes=0
+read_latency: count=143234 mean=1.115541ms p50=521.727µs p95=4.018175ms p99=5.894143ms p99.9=8.298495ms max=13.746175ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:47:12 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=1861300 ops_per_sec=186121.7 reads=1861300 writes=0
+read_latency: count=1861300 mean=85.284µs p50=71.423µs p95=177.663µs p99=273.919µs p99.9=686.591µs max=17.170431ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:47:23 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.004s ops=1894616 ops_per_sec=189376.5 reads=1894616 writes=0
+read_latency: count=1894616 mean=83.775µs p50=71.615µs p95=173.823µs p99=257.663µs p99.9=505.855µs max=6.631423ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+target=embedded concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=10996 ops_per_sec=1099.5 reads=0 writes=10996
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=10996 mean=907.628µs p50=835.583µs p95=1.160191ms p99=1.698815ms p99.9=5.615615ms max=110.100479ms
+15:47:59 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=11845 ops_per_sec=1184.4 reads=0 writes=11845
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11845 mean=843.099µs p50=815.615µs p95=944.639µs p99=1.423359ms p99.9=3.635199ms max=27.787263ms
+15:48:09 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11951 ops_per_sec=1195.1 reads=0 writes=11951
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11951 mean=835.662µs p50=811.519µs p95=924.671µs p99=1.130495ms p99.9=4.710399ms max=27.557887ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.013s ops=11670 ops_per_sec=1165.4 reads=0 writes=11670
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11670 mean=13.709705ms p50=13.189119ms p95=15.876095ms p99=20.578303ms p99.9=43.810815ms max=44.498943ms
+15:48:30 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=85009 ops_per_sec=8499.7 reads=0 writes=85009
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=85009 mean=1.876164ms p50=1.704959ms p95=2.486271ms p99=3.688447ms p99.9=13.049855ms max=61.669375ms
+15:48:40 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=87910 ops_per_sec=8789.2 reads=0 writes=87910
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=87910 mean=1.818483ms p50=1.654783ms p95=2.322431ms p99=3.135487ms p99.9=9.404415ms max=200.278015ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=21203 ops_per_sec=2120.2 reads=10544 writes=10659
+read_latency: count=10544 mean=103.66µs p50=95.551µs p95=255.103µs p99=362.751µs p99.9=619.007µs max=1.909759ms
+write_latency: count=10659 mean=833.335µs p50=802.815µs p95=1.101823ms p99=1.556479ms p99.9=5.005311ms max=31.866879ms
+15:49:01 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.008s ops=23688 ops_per_sec=2366.8 reads=11753 writes=11935
+read_latency: count=11753 mean=38.685µs p50=35.103µs p95=75.519µs p99=119.615µs p99.9=218.111µs max=632.319µs
+write_latency: count=11935 mean=798.871µs p50=788.991µs p95=905.215µs p99=1.115135ms p99.9=3.747839ms max=20.135935ms
+15:49:12 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=23071 ops_per_sec=2307.0 reads=11441 writes=11630
+read_latency: count=11441 mean=47.02µs p50=39.711µs p95=101.247µs p99=148.991µs p99.9=229.247µs max=622.591µs
+write_latency: count=11630 mean=811.669µs p50=796.159µs p95=930.303µs p99=1.159167ms p99.9=4.911103ms max=18.857983ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.012s ops=23288 ops_per_sec=2325.9 reads=11603 writes=11685
+read_latency: count=11603 mean=91.68µs p50=87.103µs p95=196.735µs p99=298.495µs p99.9=453.119µs max=1.058815ms
+write_latency: count=11685 mean=13.595281ms p50=13.082623ms p95=15.843327ms p99=20.004863ms p99.9=62.259199ms max=63.078399ms
+15:49:32 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=183916 ops_per_sec=18388.6 reads=91299 writes=92617
+read_latency: count=91299 mean=41.523µs p50=34.111µs p95=90.559µs p99=137.983µs p99.9=320.767µs max=3.225599ms
+write_latency: count=92617 mean=1.683813ms p50=1.622015ms p95=1.974271ms p99=2.695167ms p99.9=7.749631ms max=36.732927ms
+15:49:43 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=176518 ops_per_sec=17649.9 reads=87648 writes=88870
+read_latency: count=87648 mean=47.062µs p50=38.015µs p95=106.431µs p99=165.503µs p99.9=348.927µs max=10.985471ms
+write_latency: count=88870 mean=1.751649ms p50=1.638399ms p95=2.074623ms p99=2.613247ms p99.9=10.117119ms max=208.797695ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=73424 ops_per_sec=7342.1 reads=69827 writes=3597
+read_latency: count=69827 mean=98.466µs p50=87.551µs p95=249.599µs p99=373.503µs p99.9=741.375µs max=4.997119ms
+write_latency: count=3597 mean=855.369µs p50=747.007µs p95=1.245183ms p99=2.306047ms p99.9=7.356415ms max=27.164671ms
+15:50:04 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=157898 ops_per_sec=15789.1 reads=150004 writes=7894
+read_latency: count=150004 mean=26.458µs p50=22.207µs p95=48.831µs p99=101.503µs p99.9=231.807µs max=2.916351ms
+write_latency: count=7894 mean=755.331µs p50=713.215µs p95=971.775µs p99=1.228799ms p99.9=4.755455ms max=19.415039ms
+15:50:14 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=173904 ops_per_sec=17390.1 reads=165222 writes=8682
+read_latency: count=165222 mean=22.836µs p50=20.815µs p95=37.215µs p99=61.503µs p99.9=135.679µs max=2.476031ms
+write_latency: count=8682 mean=710.154µs p50=672.255µs p95=851.967µs p99=1.048063ms p99.9=4.231167ms max=16.252927ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.003s ops=134441 ops_per_sec=13440.7 reads=127733 writes=6708
+read_latency: count=127733 mean=1.082566ms p50=444.927µs p95=4.055039ms p99=6.139903ms p99.9=9.297919ms max=30.932991ms
+write_latency: count=6708 mean=3.195008ms p50=1.429503ms p95=10.420223ms p99=18.710527ms p99.9=46.432255ms max=47.284223ms
+15:50:35 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=1207822 ops_per_sec=120763.1 reads=1147049 writes=60773
+read_latency: count=1147049 mean=56.68µs p50=45.311µs p95=131.711µs p99=212.991µs p99.9=440.319µs max=23.707647ms
+write_latency: count=60773 mean=1.550138ms p50=1.420287ms p95=1.912831ms p99=3.147775ms p99.9=17.563647ms max=238.288895ms
+15:50:45 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=1132898 ops_per_sec=113278.6 reads=1075931 writes=56967
+read_latency: count=1075931 mean=65.228µs p50=50.303µs p95=155.263µs p99=269.311µs p99.9=727.551µs max=6.156287ms
+write_latency: count=56967 mean=1.562775ms p50=1.469439ms p95=2.277375ms p99=4.149247ms p99.9=10.575871ms max=55.312383ms
+target=embedded concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=105363 ops_per_sec=10535.2 reads=105363 writes=0
+read_latency: count=105363 mean=94.392µs p50=83.135µs p95=249.087µs p99=371.711µs p99.9=645.119µs max=8.114175ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:51:06 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=494129 ops_per_sec=49412.6 reads=494129 writes=0
+read_latency: count=494129 mean=19.968µs p50=18.607µs p95=29.103µs p99=43.423µs p99.9=153.471µs max=3.090431ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:51:16 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.002s ops=500456 ops_per_sec=50035.9 reads=500456 writes=0
+read_latency: count=500456 mean=19.74µs p50=18.607µs p95=28.015µs p99=42.015µs p99.9=155.903µs max=6.934527ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+target=embedded concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=139619 ops_per_sec=13961.5 reads=139619 writes=0
+read_latency: count=139619 mean=1.143687ms p50=538.623µs p95=4.106239ms p99=6.078463ms p99.9=8.798207ms max=14.901247ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:51:37 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.005s ops=1921846 ops_per_sec=192081.5 reads=1921846 writes=0
+read_latency: count=1921846 mean=82.595µs p50=71.551µs p95=168.319µs p99=240.895µs p99.9=463.615µs max=5.365759ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:51:48 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.004s ops=1882582 ops_per_sec=188188.4 reads=1882582 writes=0
+read_latency: count=1882582 mean=84.329µs p50=72.703µs p95=171.775µs p99=248.447µs p99.9=516.607µs max=5.586943ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+target=embedded concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11279 ops_per_sec=1127.9 reads=0 writes=11279
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11279 mean=884.912µs p50=825.855µs p95=1.079295ms p99=1.540095ms p99.9=4.808703ms max=109.510655ms
+15:52:09 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11958 ops_per_sec=1195.8 reads=0 writes=11958
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11958 mean=835.176µs p50=811.519µs p95=921.087µs p99=1.130495ms p99.9=3.522559ms max=28.655615ms
+15:52:19 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=11913 ops_per_sec=1191.3 reads=0 writes=11913
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11913 mean=838.199µs p50=811.007µs p95=932.863µs p99=1.383423ms p99.9=4.435967ms max=25.116671ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.012s ops=11774 ops_per_sec=1176.0 reads=0 writes=11774
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=11774 mean=13.586703ms p50=13.090815ms p95=15.065087ms p99=20.004863ms p99.9=82.771967ms max=83.296255ms
+15:52:40 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=94050 ops_per_sec=9403.9 reads=0 writes=94050
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=94050 mean=1.699708ms p50=1.631231ms p95=1.964031ms p99=2.580479ms p99.9=7.544831ms max=33.505279ms
+15:52:50 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=91604 ops_per_sec=9159.3 reads=0 writes=91604
+read_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+write_latency: count=91604 mean=1.745314ms p50=1.633279ms p95=1.923071ms p99=2.627583ms p99.9=8.257535ms max=229.244927ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=21245 ops_per_sec=2124.5 reads=10559 writes=10686
+read_latency: count=10559 mean=104.143µs p50=97.663µs p95=248.191µs p99=358.911µs p99.9=588.287µs max=1.465343ms
+write_latency: count=10686 mean=830.573µs p50=805.887µs p95=1.065983ms p99=1.527807ms p99.9=4.747263ms max=31.457279ms
+15:53:11 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=23582 ops_per_sec=2358.1 reads=11704 writes=11878
+read_latency: count=11704 mean=38.356µs p50=35.327µs p95=72.447µs p99=114.559µs p99.9=234.623µs max=437.247µs
+write_latency: count=11878 mean=802.596µs p50=790.015µs p95=911.359µs p99=1.154047ms p99.9=3.229695ms max=30.556159ms
+15:53:21 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=23351 ops_per_sec=2335.1 reads=11587 writes=11764
+read_latency: count=11587 mean=41.511µs p50=36.927µs p95=82.623µs p99=129.151µs p99.9=223.103µs max=403.711µs
+write_latency: count=11764 mean=807.53µs p50=792.575µs p95=929.279µs p99=1.207295ms p99.9=3.973119ms max=22.462463ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.007s ops=23304 ops_per_sec=2328.8 reads=11611 writes=11693
+read_latency: count=11611 mean=90.74µs p50=87.359µs p95=186.879µs p99=287.487µs p99.9=471.039µs max=1.198079ms
+write_latency: count=11693 mean=13.590406ms p50=13.099007ms p95=15.458303ms p99=20.365311ms p99.9=59.932671ms max=60.948479ms
+15:53:42 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=180349 ops_per_sec=18032.4 reads=89537 writes=90812
+read_latency: count=89537 mean=38.469µs p50=32.415µs p95=81.023µs p99=121.919µs p99.9=227.711µs max=5.619711ms
+write_latency: count=90812 mean=1.722023ms p50=1.623039ms p95=2.205695ms p99=3.014655ms p99.9=7.720959ms max=66.813951ms
+15:53:52 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=177914 ops_per_sec=17789.5 reads=88329 writes=89585
+read_latency: count=88329 mean=37.483µs p50=32.111µs p95=79.103µs p99=113.151µs p99.9=220.671µs max=2.820095ms
+write_latency: count=89585 mean=1.746825ms p50=1.618943ms p95=2.131967ms p99=3.063807ms p99.9=11.026431ms max=217.055231ms
+target=embedded concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=81109 ops_per_sec=8110.8 reads=77117 writes=3992
+read_latency: count=77117 mean=88.143µs p50=81.535µs p95=207.743µs p99=307.711µs p99.9=479.487µs max=5.038079ms
+write_latency: count=3992 mean=789.409µs p50=712.703µs p95=1.080319ms p99=1.585151ms p99.9=7.356415ms max=30.703615ms
+15:54:13 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=177298 ops_per_sec=17729.1 reads=168449 writes=8849
+read_latency: count=168449 mean=22.168µs p50=20.303µs p95=35.231µs p99=58.207µs p99.9=128.063µs max=5.062655ms
+write_latency: count=8849 mean=701.658µs p50=661.503µs p95=842.239µs p99=1.027071ms p99.9=3.741695ms max=15.335423ms
+15:54:24 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=171556 ops_per_sec=17154.4 reads=163009 writes=8547
+read_latency: count=163009 mean=23.308µs p50=20.815µs p95=39.007µs p99=67.839µs p99.9=146.687µs max=6.721535ms
+write_latency: count=8547 mean=718.474µs p50=671.743µs p95=861.183µs p99=1.061887ms p99.9=5.976063ms max=24.870911ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.003s ops=144475 ops_per_sec=14442.9 reads=137250 writes=7225
+read_latency: count=137250 mean=1.001578ms p50=427.007µs p95=3.741695ms p99=5.509119ms p99.9=7.974911ms max=20.316159ms
+write_latency: count=7225 mean=3.092696ms p50=1.469439ms p95=10.444799ms p99=16.588799ms p99.9=38.666239ms max=39.747583ms
+15:54:44 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=1279316 ops_per_sec=127913.8 reads=1214954 writes=64362
+read_latency: count=1214954 mean=53.854µs p50=43.327µs p95=125.311µs p99=196.607µs p99.9=441.343µs max=20.054015ms
+write_latency: count=64362 mean=1.457114ms p50=1.406975ms p95=1.890303ms p99=2.994175ms p99.9=8.634367ms max=36.503551ms
+15:54:55 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=0.95 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=1224544 ops_per_sec=122436.3 reads=1162950 writes=61594
+read_latency: count=1162950 mean=53.027µs p50=42.911µs p95=124.031µs p99=196.607µs p99.9=453.375µs max=11.149311ms
+write_latency: count=61594 mean=1.584471ms p50=1.445887ms p95=2.129919ms p99=3.217407ms p99.9=21.217279ms max=230.293503ms
+target=embedded concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=107613 ops_per_sec=10759.8 reads=107613 writes=0
+read_latency: count=107613 mean=92.361µs p50=84.159µs p95=223.103µs p99=335.615µs p99.9=505.599µs max=6.553599ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:55:15 Found 0 WALs
+target=pebble-tinycache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.003s ops=535316 ops_per_sec=53515.3 reads=535316 writes=0
+read_latency: count=535316 mean=18.463µs p50=17.903µs p95=25.215µs p99=30.207µs p99.9=113.535µs max=4.411391ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:55:26 Found 0 WALs
+target=pebble-defaultcache concurrency=1 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.003s ops=531937 ops_per_sec=53179.0 reads=531937 writes=0
+read_latency: count=531937 mean=18.584µs p50=17.903µs p95=25.407µs p99=32.511µs p99.9=119.039µs max=2.627583ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+target=embedded concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.004s ops=141353 ops_per_sec=14130.2 reads=141353 writes=0
+read_latency: count=141353 mean=1.130795ms p50=528.895µs p95=4.100095ms p99=6.082559ms p99.9=8.716287ms max=14.254079ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:55:47 Found 0 WALs
+target=pebble-tinycache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=1944749 ops_per_sec=194459.8 reads=1944749 writes=0
+read_latency: count=1944749 mean=81.627µs p50=71.103µs p95=166.015µs p99=230.015µs p99.9=427.263µs max=5.296127ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
+15:55:57 Found 0 WALs
+target=pebble-defaultcache concurrency=16 dist=uniform read_ratio=1.00 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=1837309 ops_per_sec=183715.1 reads=1837309 writes=0
+read_latency: count=1837309 mean=86.412µs p50=73.215µs p95=179.711µs p99=268.543µs p99.9=598.527µs max=8.060927ms
+write_latency: count=0 mean=0s p50=0s p95=0s p99=0s p99.9=0s max=0s
