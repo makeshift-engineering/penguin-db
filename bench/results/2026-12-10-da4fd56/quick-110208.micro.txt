@@ -1,0 +1,26 @@
+goos: windows
+goarch: amd64
+pkg: github.com/makeshift-engineering/penguin-db/internal/storage
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkPut/order=sequential/value=16-12         	     114	    980906 ns/op	   0.03 MB/s	    1229 B/op	      17 allocs/op
+BenchmarkPut/order=sequential/value=100-12        	     138	    846784 ns/op	   0.14 MB/s	     903 B/op	      16 allocs/op
+BenchmarkPut/order=sequential/value=1024-12       	     135	    865871 ns/op	   1.20 MB/s	    2968 B/op	      18 allocs/op
+BenchmarkPut/order=sequential/value=4096-12       	     138	    877628 ns/op	   4.69 MB/s	   10350 B/op	      18 allocs/op
+BenchmarkPut/order=random/value=16-12             	     108	   1006623 ns/op	   0.03 MB/s	     666 B/op	      15 allocs/op
+BenchmarkPut/order=random/value=100-12            	     132	    873799 ns/op	   0.13 MB/s	     977 B/op	      16 allocs/op
+BenchmarkPut/order=random/value=1024-12           	     133	    878406 ns/op	   1.18 MB/s	    2948 B/op	      18 allocs/op
+BenchmarkPut/order=random/value=4096-12           	     138	    848430 ns/op	   4.85 MB/s	   10348 B/op	      18 allocs/op
+BenchmarkGet_MemtableHit-12                       	  398524	       278.0 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage	1.781s
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/compactor	0.299s
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/memtable	0.267s
+?   	github.com/makeshift-engineering/penguin-db/internal/storage/opcode	[no test files]
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/sstable	0.155s
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/utils	0.129s
+PASS
+ok  	github.com/makeshift-engineering/penguin-db/internal/storage/wal	0.147s

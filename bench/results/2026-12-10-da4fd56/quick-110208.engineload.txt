@@ -1,0 +1,17 @@
+label=quick-110208.engineload
+latency_clock_resolution=100ns
+durability=every acknowledged write fsynced; group_commit=true (WAL BatchSizeBytes=4194304)
+config: concurrency=4 dist=uniform keys=100000 preload=20000 value_size=100 read_ratio=0.50 batch=1 memtable=4194304 max_imm=2 compaction_threshold=4 bloom_bits=0 no_bloom=false seed=104372262281254
+elapsed=1.703s ops=4000 ops_per_sec=2348.7 writes=1978 reads=2022 read_misses=1611
+write_mb_per_sec=0.13 (user bytes)
+write_latency (per WriteBatch call): count=1978 mean=3.432641ms p50=3.307519ms p95=4.698111ms p99=7.376895ms p99.9=9.576447ms max=11.042815ms
+read_latency (per Get): count=2022 mean=2.95µs p50=2.701µs p95=6.003µs p99=9.303µs p99.9=23.807µs max=31.615µs
+close_time=33ms (final flush, not included above)
+-- engine counters for the measured phase --
+user_bytes=229448
+wal_fsyncs=1978 wal_other_fsyncs=0 wal_tickets=1978 wal_bytes=251206 fsyncs_per_ticket=1.0000
+flushes=0 flush_bytes=0 flush_ms=0
+compactions=0 compaction_read_bytes=0 compaction_written_bytes=0 compaction_ms=0
+disk_bytes_written=251206 write_amp=1.095
+stall_wakeups=0 stall_ms=0
+sstable_reads=1611 files_probed=0 read_amp_mean=0.000 read_amp_p50=0 read_amp_p99=0 read_amp_max=0
