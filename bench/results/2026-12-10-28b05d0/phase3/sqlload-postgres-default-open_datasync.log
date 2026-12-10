@@ -1,0 +1,24 @@
+﻿bench-sqlload.exe : 15:30:50 postgres-default point c=1: 10440.8 q/s p50=89.215µs p99=161.791µs errors=0
+At line:1 char:733
++ ... p -out $d"; & ./bin/bench-sqlload.exe -target postgres -dsn $dsn -lab ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (15:30:50 postgr....791µs errors=0:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+15:31:01 postgres-default point c=4: 32151.6 q/s p50=120.255µs p99=178.047µs errors=0
+15:31:11 postgres-default point c=16: 68043.1 q/s p50=208.383µs p99=795.647µs errors=0
+15:31:21 postgres-default point_small c=1: 11137.3 q/s p50=84.735µs p99=154.111µs errors=0
+15:31:32 postgres-default point_small c=4: 32779.6 q/s p50=117.503µs p99=177.791µs errors=0
+15:31:42 postgres-default point_small c=16: 68599.9 q/s p50=205.823µs p99=787.455µs errors=0
+15:31:52 postgres-default insert c=1: 6706.8 q/s p50=135.039µs p99=257.023µs errors=0
+15:32:03 postgres-default insert c=4: 17044.0 q/s p50=217.855µs p99=471.039µs errors=0
+15:32:13 postgres-default insert c=16: 40872.7 q/s p50=342.015µs p99=1.399807ms errors=0
+15:32:23 postgres-default range100 c=1: 7723.7 q/s p50=121.343µs p99=206.847µs errors=0
+15:32:33 postgres-default range100 c=4: 22643.3 q/s p50=164.479µs p99=269.055µs errors=0
+15:32:44 postgres-default range100 c=16: 41991.7 q/s p50=322.303µs p99=1.246207ms errors=0
+15:32:54 postgres-default aggregate c=1: 737.7 q/s p50=1.325055ms p99=1.850367ms errors=0
+15:33:04 postgres-default aggregate c=4: 2312.5 q/s p50=1.597439ms p99=3.141631ms errors=0
+15:33:15 postgres-default aggregate c=16: 2981.8 q/s p50=3.780607ms p99=35.946495ms errors=0
+15:33:25 postgres-default join c=1: 6472.0 q/s p50=143.871µs p99=262.911µs errors=0
+15:33:36 postgres-default join c=4: 23217.0 q/s p50=163.199µs p99=262.655µs errors=0
+15:33:47 postgres-default join c=16: 34512.8 q/s p50=337.663µs p99=2.406399ms errors=0

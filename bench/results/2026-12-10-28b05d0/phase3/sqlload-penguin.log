@@ -1,0 +1,24 @@
+﻿bench-sqlload.exe : 15:20:53 penguin point c=1: 49.1 q/s p50=19.349503ms p99=33.882111ms errors=0
+At line:1 char:770
++ ... t=Get-Date; & ./bin/bench-sqlload.exe -target penguin -out $d -storag ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (15:20:53 pengui...2111ms errors=0:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+15:21:03 penguin point c=4: 64.9 q/s p50=60.653567ms p99=85.262335ms errors=0
+15:21:13 penguin point c=16: 60.1 q/s p50=264.372223ms p99=311.164927ms errors=0
+15:21:23 penguin point_small c=1: 480.3 q/s p50=2.037759ms p99=3.782655ms errors=0
+15:21:33 penguin point_small c=4: 625.4 q/s p50=6.062079ms p99=12.910591ms errors=0
+15:21:43 penguin point_small c=16: 584.7 q/s p50=27.361279ms p99=35.586047ms errors=0
+15:21:53 penguin insert c=1: 914.5 q/s p50=1.014271ms p99=1.860607ms errors=0
+15:22:03 penguin insert c=4: 901.7 q/s p50=3.850239ms p99=18.186239ms errors=0
+15:22:13 penguin insert c=16: 861.2 q/s p50=16.031743ms p99=39.714815ms errors=0
+15:22:23 penguin range100 c=1: 55.4 q/s p50=17.694719ms p99=24.772607ms errors=0
+15:22:33 penguin range100 c=4: 65.1 q/s p50=60.325887ms p99=94.765055ms errors=0
+15:22:43 penguin range100 c=16: 58.8 q/s p50=263.192575ms p99=395.575295ms errors=0
+15:22:53 penguin aggregate c=1: 50.1 q/s p50=19.611647ms p99=26.116095ms errors=0
+15:23:03 penguin aggregate c=4: 59.6 q/s p50=65.896447ms p99=110.231551ms errors=0
+15:23:14 penguin aggregate c=16: 55.0 q/s p50=288.096255ms p99=394.002431ms errors=0
+15:23:24 penguin join c=1: 9.4 q/s p50=102.105087ms p99=158.597119ms errors=0
+15:23:34 penguin join c=4: 16.7 q/s p50=232.521727ms p99=342.360063ms errors=0
+15:23:44 penguin join c=16: 19.3 q/s p50=836.239359ms p99=1.060634623s errors=0

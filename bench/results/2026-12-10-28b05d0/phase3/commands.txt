@@ -1,0 +1,17 @@
+﻿./bin/bench-kvload.exe -target embedded -concurrency 1 -label embedded-c1 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-kvload.exe -target embedded -concurrency 16 -label embedded-c16 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-kvload.exe -target embedded -concurrency 64 -label embedded-c64 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-kvload.exe -target grpc -concurrency 1 -label grpc-c1 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-kvload.exe -target grpc -concurrency 16 -label grpc-c16 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-kvload.exe -target grpc -concurrency 64 -label grpc-c64 -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe
+./bin/bench-ycsb.exe -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe -duration 10s   # 15s default shrunk to 10s for the time budget
+# from here on, binaries rebuilt at c7823c3 with -trimpath (that commit changes scripts only)
+./bin/bench-sqlload.exe -target penguin -out bench/results/2026-12-10-28b05d0/phase3 -storage-bin bin/penguin-storage.exe -gateway-bin bin/penguin-gateway.exe -profile-seconds 5 -label penguin
+PG_HOME=<pg 18.7 zip> bash bench/scripts/postgres.sh start default
+./bin/bench-sqlload.exe -target postgres -dsn postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable -label postgres-default -out bench/results/2026-12-10-28b05d0/phase3
+# the postgres-default run above used wal_sync_method=open_datasync (Windows default); relabelled postgres-default-open_datasync in sqlload.csv because it does not flush the drive cache. postgres.sh now sets wal_sync_method=fsync on Windows (fsync_writethrough is not offered by this build).
+PG_HOME=<pg 18.7 zip> bash bench/scripts/postgres.sh start default
+./bin/bench-sqlload.exe -target postgres -dsn postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable -label postgres-default -out bench/results/2026-12-10-28b05d0/phase3
+PG_HOME=<pg 18.7 zip> bash bench/scripts/postgres.sh start tuned
+./bin/bench-sqlload.exe -target postgres -dsn postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable -label postgres-tuned -out bench/results/2026-12-10-28b05d0/phase3
+python -I bench/plot/layers.py bench/results/2026-12-10-28b05d0/phase3/profiles bench/results/2026-12-10-28b05d0/phase3/pprof-layers.csv

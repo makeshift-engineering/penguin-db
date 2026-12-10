@@ -1,0 +1,137 @@
+﻿Using request distribution 'zipfian' a keyrange of [0 1000000]
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+bench-ycsb.exe : 15:04:35 penguin-grpc: loaded 1000000 records in 16.192s
+At line:1 char:591
++ ... t=Get-Date; & ./bin/bench-ycsb.exe -out $d -storage-bin bin/penguin-s ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (15:04:35 pengui...ords in 16.192s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+15:04:45 penguin-grpc workload c threads=1: 4554.1 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:04:55 penguin-grpc workload c threads=16: 43289.0 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:05 penguin-grpc workload c threads=64: 50274.1 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:15 penguin-grpc workload b threads=1: 3649.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:25 penguin-grpc workload b threads=16: 21870.4 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:35 penguin-grpc workload b threads=64: 19568.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:45 penguin-grpc workload a threads=1: 1478.2 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:05:55 penguin-grpc workload a threads=16: 2177.4 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:06:05 penguin-grpc workload a threads=64: 2321.2 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:06:16 penguin-grpc workload f threads=1: 1857.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:06:26 penguin-grpc workload f threads=16: 3354.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:06:36 penguin-grpc workload f threads=64: 3069.9 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:06:46 penguin-grpc workload e threads=1: 1.5 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:06:56 penguin-grpc workload e threads=16: 3.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:07:06 penguin-grpc workload e threads=64: 0.1 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:07:22 penguin: loaded 1000000 records in 15.901s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:07:32 penguin workload c threads=1: 26693.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:07:42 penguin workload c threads=16: 59911.2 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:07:52 penguin workload c threads=64: 65508.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:02 penguin workload b threads=1: 13960.0 ops/s
+15:08:02 penguin workload b threads=1: first error: kv: not found
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:12 penguin workload b threads=16: 22145.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:22 penguin workload b threads=64: 21214.5 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:32 penguin workload a threads=1: 2207.0 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:42 penguin workload a threads=16: 2394.1 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:08:52 penguin workload a threads=64: 2131.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:09:02 penguin workload f threads=1: 3349.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:09:12 penguin workload f threads=16: 3486.0 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:09:22 penguin workload f threads=64: 3246.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:09:32 penguin workload e threads=1: 2.5 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:09:44 penguin workload e threads=16: 5.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:09:56 penguin workload e threads=64: 16.6 ops/s
+15:10:45 Found 0 WALs
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:10:56 pebble-tinycache: loaded 1000000 records in 11.073s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:06 pebble-tinycache workload c threads=1: 39737.9 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:16 pebble-tinycache workload c threads=16: 199020.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:26 pebble-tinycache workload c threads=64: 197835.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:36 pebble-tinycache workload b threads=1: 15151.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:46 pebble-tinycache workload b threads=16: 90219.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:11:56 pebble-tinycache workload b threads=64: 132383.2 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:06 pebble-tinycache workload a threads=1: 2179.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:16 pebble-tinycache workload a threads=16: 16300.9 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:27 pebble-tinycache workload a threads=64: 49972.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:37 pebble-tinycache workload f threads=1: 3258.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:47 pebble-tinycache workload f threads=16: 22976.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:12:57 pebble-tinycache workload f threads=64: 53672.0 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:13:07 pebble-tinycache workload e threads=1: 3048.9 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:13:17 pebble-tinycache workload e threads=16: 15055.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:13:27 pebble-tinycache workload e threads=64: 16152.3 ops/s
+15:13:27 Found 0 WALs
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:13:53 pebble-defaultcache: loaded 1000000 records in 25.697s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:03 pebble-defaultcache workload c threads=1: 34025.1 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:13 pebble-defaultcache workload c threads=16: 182881.4 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:23 pebble-defaultcache workload c threads=64: 207494.0 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:33 pebble-defaultcache workload b threads=1: 15086.5 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:43 pebble-defaultcache workload b threads=16: 95915.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:14:53 pebble-defaultcache workload b threads=64: 134354.6 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:03 pebble-defaultcache workload a threads=1: 1499.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:13 pebble-defaultcache workload a threads=16: 3691.9 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:23 pebble-defaultcache workload a threads=64: 35016.8 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:33 pebble-defaultcache workload f threads=1: 3231.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:43 pebble-defaultcache workload f threads=16: 15166.7 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1000000]
+15:15:53 pebble-defaultcache workload f threads=64: 16207.5 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:16:03 pebble-defaultcache workload e threads=1: 1506.3 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:16:13 pebble-defaultcache workload e threads=16: 13241.4 ops/s
+Using request distribution 'zipfian' a keyrange of [0 1100000]
+15:16:23 pebble-defaultcache workload e threads=64: 25292.4 ops/s

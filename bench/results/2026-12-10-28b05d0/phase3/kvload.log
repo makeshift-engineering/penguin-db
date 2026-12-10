@@ -1,0 +1,30 @@
+﻿target=embedded concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.001s ops=21253 ops_per_sec=2125.2 reads=10561 writes=10692
+read_latency: count=10561 mean=103.838µs p50=95.743µs p95=242.431µs p99=342.015µs p99.9=577.023µs max=8.200191ms
+write_latency: count=10692 mean=830.511µs p50=803.327µs p95=1.118207ms p99=1.558527ms p99.9=4.816895ms max=23.724031ms
+target=embedded concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.008s ops=22866 ops_per_sec=2284.9 reads=11380 writes=11486
+read_latency: count=11380 mean=94.696µs p50=91.263µs p95=201.727µs p99=298.751µs p99.9=450.047µs max=738.303µs
+write_latency: count=11486 mean=13.830598ms p50=13.189119ms p95=16.408575ms p99=21.086207ms p99.9=79.298559ms max=80.019455ms
+target=embedded concurrency=64 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.055s ops=23412 ops_per_sec=2328.3 reads=11565 writes=11847
+read_latency: count=11565 mean=87.891µs p50=87.039µs p95=175.231µs p99=249.855µs p99.9=424.959µs max=672.255µs
+write_latency: count=11847 mean=53.965515ms p50=52.658175ms p95=60.686335ms p99=75.694079ms p99.9=92.798975ms max=121.372671ms
+target=grpc concurrency=1 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10s ops=16086 ops_per_sec=1608.6 reads=8020 writes=8066
+read_latency: count=8020 mean=299.666µs p50=222.719µs p95=565.247µs p99=988.159µs p99.9=15.704063ms max=24.674303ms
+write_latency: count=8066 mean=939.714µs p50=835.583µs p95=1.379327ms p99=1.837055ms p99.9=10.559487ms max=25.690111ms
+target=grpc concurrency=16 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.012s ops=21640 ops_per_sec=2161.3 reads=10771 writes=10869
+read_latency: count=10771 mean=283.803µs p50=244.607µs p95=602.111µs p99=926.207µs p99.9=1.850367ms max=3.895295ms
+write_latency: count=10869 mean=14.43484ms p50=13.557759ms p95=16.621567ms p99=22.462463ms p99.9=241.827839ms max=243.531775ms
+target=grpc concurrency=64 dist=uniform read_ratio=0.50 value_size=100 keys=200000
+durability=every Put fsynced before acknowledgement
+elapsed=10.053s ops=22170 ops_per_sec=2205.3 reads=10946 writes=11224
+read_latency: count=10946 mean=298.097µs p50=235.775µs p95=612.863µs p99=1.035263ms p99.9=10.412031ms max=16.941055ms
+write_latency: count=11224 mean=56.752528ms p50=53.837823ms p95=66.945023ms p99=76.218367ms p99.9=114.687999ms max=129.761279ms
