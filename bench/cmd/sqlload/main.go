@@ -13,7 +13,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/makeshift-engineering/penguin-db/bench/internal/latency"
 	"github.com/makeshift-engineering/penguin-db/bench/internal/proc"
+	"github.com/makeshift-engineering/penguin-db/bench/internal/profscrub"
 )
 
 type config struct {
@@ -405,7 +405,8 @@ func runWorkload(ctx context.Context, c *config, w workload, n int, seq *atomic.
 	return result{elapsed: time.Since(start), lat: rec.Summarize(), errors: errs.Load()}, nil
 }
 
-// fetchProfile saves a CPU profile from a net/http/pprof endpoint.
+// fetchProfile saves a CPU profile from a net/http/pprof endpoint, with the
+// executable path and build ID removed (see bench/internal/profscrub).
 func fetchProfile(addr string, seconds int, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -422,7 +423,7 @@ func fetchProfile(addr string, seconds int, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if err := profscrub.Scrub(resp.Body, f); err != nil {
 		_ = f.Close()
 		return err
 	}

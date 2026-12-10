@@ -5,6 +5,7 @@ go 1.26.7
 require (
 	github.com/HdrHistogram/hdrhistogram-go v1.1.2
 	github.com/cockroachdb/pebble/v2 v2.1.7
+	github.com/google/pprof v0.0.0-20261207092506-5fc685c84086
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/magiconair/properties v1.8.0
 	github.com/makeshift-engineering/penguin-db v0.0.0-00010101000000-000000000000
