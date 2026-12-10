@@ -42,6 +42,7 @@ type config struct {
 	batch               int
 	groupCommit         bool
 	memtable            int64
+	maxSSTable          uint64
 	maxImm              int
 	compactionThreshold int
 	bloomBits           int
@@ -67,6 +68,7 @@ func parseFlags() config {
 	flag.IntVar(&c.batch, "batch", 1, "operations per WriteBatch for writes")
 	flag.BoolVar(&c.groupCommit, "group-commit", true, "false sets WAL BatchSizeBytes to 1, forcing one fsync per write ticket")
 	flag.Int64Var(&c.memtable, "memtable", storage.DefaultOptions().MaxMemTableSize, "MaxMemTableSize in bytes")
+	flag.Uint64Var(&c.maxSSTable, "max-sstable", benchutil.SingleOutputCompactionBytes, "CompactionMaxSSTableSize in bytes (default avoids finding F1; the engine default is 2 MiB)")
 	flag.IntVar(&c.maxImm, "max-imm", storage.DefaultOptions().MaxImmMemtables, "MaxImmMemtables")
 	flag.IntVar(&c.compactionThreshold, "compaction-threshold", storage.DefaultOptions().CompactionThreshold, "L0 files that trigger compaction")
 	flag.IntVar(&c.bloomBits, "bloom-bits", 0, "Bloom bits per key (0 keeps the default of 10)")
@@ -103,6 +105,7 @@ func run(c *config, stdout io.Writer) error {
 	metrics := &benchutil.CountingMetrics{}
 	opts := storage.DefaultOptions()
 	opts.MaxMemTableSize = c.memtable
+	opts.CompactionMaxSSTableSize = c.maxSSTable
 	opts.MaxImmMemtables = c.maxImm
 	opts.CompactionThreshold = c.compactionThreshold
 	opts.BloomBitsPerKey = c.bloomBits
@@ -217,8 +220,8 @@ func run(c *config, stdout io.Writer) error {
 	fmt.Fprintf(&b, "label=%s\n", c.label)
 	fmt.Fprintf(&b, "latency_clock_resolution=%v\n", latency.ClockResolution())
 	fmt.Fprintf(&b, "durability=every acknowledged write fsynced; group_commit=%v (WAL BatchSizeBytes=%d)\n", c.groupCommit, opts.WALOptions.BatchSizeBytes)
-	fmt.Fprintf(&b, "config: concurrency=%d dist=%s keys=%d preload=%d value_size=%d read_ratio=%.2f batch=%d memtable=%d max_imm=%d compaction_threshold=%d bloom_bits=%d no_bloom=%v seed=%d\n",
-		c.concurrency, c.dist, c.keys, c.preload, c.valueSize, c.readRatio, c.batch, c.memtable, c.maxImm, c.compactionThreshold, c.bloomBits, c.noBloom, c.seed)
+	fmt.Fprintf(&b, "config: concurrency=%d dist=%s keys=%d preload=%d value_size=%d read_ratio=%.2f batch=%d memtable=%d max_sstable=%d max_imm=%d compaction_threshold=%d bloom_bits=%d no_bloom=%v seed=%d\n",
+		c.concurrency, c.dist, c.keys, c.preload, c.valueSize, c.readRatio, c.batch, c.memtable, c.maxSSTable, c.maxImm, c.compactionThreshold, c.bloomBits, c.noBloom, c.seed)
 	total := writes.Load() + reads.Load()
 	fmt.Fprintf(&b, "elapsed=%v ops=%d ops_per_sec=%.1f writes=%d reads=%d read_misses=%d\n",
 		elapsed.Round(time.Millisecond), total, float64(total)/elapsed.Seconds(), writes.Load(), reads.Load(), misses.Load())

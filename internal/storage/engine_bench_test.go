@@ -41,6 +41,15 @@ func openBenchEngine(b *testing.B, dir string, opts Options) Engine {
 	return engine
 }
 
+// writeBenchOptions returns DefaultOptions for benchmarks that write while
+// background compaction may run, with one output file per compaction to avoid
+// finding F1 (see benchutil.SingleOutputCompactionBytes).
+func writeBenchOptions() Options {
+	opts := DefaultOptions()
+	opts.CompactionMaxSSTableSize = benchutil.SingleOutputCompactionBytes
+	return opts
+}
+
 // loadSequential writes keys 0..n-1 with values of valueSize bytes in
 // WriteBatches sized to a quarter of the memtable.
 func loadSequential(b *testing.B, engine Engine, opts *Options, n uint64, valueSize int) {
@@ -158,7 +167,7 @@ func BenchmarkPut(b *testing.B) {
 	for _, order := range []string{"sequential", "random"} {
 		for _, size := range benchutil.ValueSizes {
 			b.Run(fmt.Sprintf("order=%s/value=%d", order, size), func(b *testing.B) {
-				engine := newBenchEngine(b, DefaultOptions())
+				engine := newBenchEngine(b, writeBenchOptions())
 				values := benchutil.NewValues(size, benchutil.DefaultSeed)
 				var keys benchutil.Distribution = benchutil.NewSequential(benchutil.MaxKeyIndex)
 				if order == "random" {
@@ -185,7 +194,7 @@ func BenchmarkPutParallel(b *testing.B) {
 	for _, writers := range []int{1, 4, 16, 64} {
 		b.Run(fmt.Sprintf("writers=%d", writers), func(b *testing.B) {
 			var fsyncs atomic.Int64
-			opts := DefaultOptions()
+			opts := writeBenchOptions()
 			opts.WALOptions.SyncObserver = func(tickets, _ int) {
 				if tickets > 0 {
 					fsyncs.Add(1)
@@ -214,7 +223,7 @@ func BenchmarkPutParallel(b *testing.B) {
 func BenchmarkWriteBatch(b *testing.B) {
 	for _, size := range []int{1, 10, 100, 1000} {
 		b.Run(fmt.Sprintf("ops=%d", size), func(b *testing.B) {
-			engine := newBenchEngine(b, DefaultOptions())
+			engine := newBenchEngine(b, writeBenchOptions())
 			values := benchutil.NewValues(benchutil.ValueSize100, benchutil.DefaultSeed)
 			keys := benchutil.NewUniform(benchutil.MaxKeyIndex, benchutil.DefaultSeed)
 			ctx := context.Background()
@@ -361,7 +370,7 @@ func BenchmarkScanPrefix(b *testing.B) {
 // each snapshot is excluded from the timing.
 func BenchmarkSnapshot(b *testing.B) {
 	b.Run("create=empty-memtable", func(b *testing.B) {
-		engine := newBenchEngine(b, DefaultOptions())
+		engine := newBenchEngine(b, writeBenchOptions())
 		for b.Loop() {
 			snap, err := engine.Snapshot()
 			if err != nil {
@@ -371,7 +380,7 @@ func BenchmarkSnapshot(b *testing.B) {
 		}
 	})
 	b.Run("create=after-write", func(b *testing.B) {
-		engine := newBenchEngine(b, DefaultOptions())
+		engine := newBenchEngine(b, writeBenchOptions())
 		values := benchutil.NewValues(benchutil.ValueSize100, benchutil.DefaultSeed)
 		ctx := context.Background()
 		var i uint64
@@ -420,7 +429,7 @@ const mixedWorkers = 16
 func BenchmarkMixed(b *testing.B) {
 	for _, readPct := range []int{50, 95} {
 		b.Run(fmt.Sprintf("read=%d%%", readPct), func(b *testing.B) {
-			opts := DefaultOptions()
+			opts := writeBenchOptions()
 			engine := newBenchEngine(b, opts)
 			loadSequential(b, engine, &opts, benchDatasetKeys, benchutil.ValueSize100)
 			ctx := context.Background()

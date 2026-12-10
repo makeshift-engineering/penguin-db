@@ -1,0 +1,2 @@
+# rerun of write benchmarks with writeBenchOptions (CompactionMaxSSTableSize=1<<40), see Findings F1
+go test -run '^$' -bench '^Benchmark(Put|PutParallel|WriteBatch|Snapshot|Mixed)$' -benchmem -count=10 -timeout 60m ./internal/storage/
