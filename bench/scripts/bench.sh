@@ -3,7 +3,7 @@
 # bench/results/<YYYY-MM-DD>-<short-commit>[-dirty]/.
 #
 # Usage:
-#   bench/scripts/bench.sh quick          one short pass of every microbenchmark plus an engineload smoke run
+#   bench/scripts/bench.sh quick          one short pass of every microbenchmark plus a kvload smoke run
 #   bench/scripts/bench.sh full           microbenchmarks with -count=$BENCH_COUNT (default 10), summarised by benchstat
 #   bench/scripts/bench.sh compare BASE   benchstat of BASE against HEAD, each built in its own git worktree
 #   bench/scripts/bench.sh experiments    Phase 2 design experiments (WAL group commit, Bloom, stalls, recovery, compaction, sparse index)
@@ -73,7 +73,7 @@ build_tools() {
   # -trimpath keeps local source and module cache paths out of saved profiles.
   go build -trimpath -tags pprof -o bin/penguin-storage$exe ./cmd/storage-node
   go build -trimpath -tags pprof -o bin/penguin-gateway$exe ./cmd/gateway
-  for t in experiments kvload sqlload ycsb engineload; do
+  for t in experiments kvload sqlload ycsb; do
     (cd bench && go build -trimpath -o ../bin/bench-$t$exe ./cmd/$t)
   done
 }
@@ -83,9 +83,11 @@ quick)
   benchtime=${BENCHTIME:-100ms}
   record "$results/$tag.micro.txt" \
     go test -run '^$' -bench "$filter" -benchmem -count=1 -benchtime="$benchtime" -timeout 30m $pkgs
-  (cd bench && record "$results/$tag.engineload.txt" \
-    go run ./cmd/engineload -label "$tag.engineload" -out "$results" \
-    -ops 4000 -concurrency 4 -preload 20000 -read-ratio 0.5 -value-size 100)
+  # This run only drives penguin, so it is built without cgo. That keeps it
+  # working where the cgo toolchain does not, such as Git Bash on Windows.
+  (cd bench && record "$results/$tag.kvload.txt" \
+    env CGO_ENABLED=0 go run ./cmd/kvload -target embedded -label "$tag" -out "$results/$tag" \
+    -duration 3s -concurrency 4 -keys 20000 -read-ratio 0.5 -counters)
   ;;
 full)
   benchtime=${BENCHTIME:-1s}
@@ -142,7 +144,7 @@ compare)
   (cd "$results" && record "$tag.benchstat.txt" benchstat "base=$tag.base.txt" "head=$tag.head.txt")
   ;;
 experiments)
-  # Phase 2 design experiments; sizes are the ones reported in docs/benchmarks.md.
+  # Phase 2 design experiments; sizes are the ones reported in bench/README.md.
   build_tools
   exp=bin/bench-experiments$exe
   record "$results/$tag.segids.txt" $exp segids -out "$results/$tag"

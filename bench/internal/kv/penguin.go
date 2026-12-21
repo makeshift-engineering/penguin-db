@@ -30,6 +30,9 @@ func OpenPenguin(cfg Config) (*Penguin, error) {
 		opts.CompactionThreshold = cfg.L0CompactionThreshold
 	}
 	opts.BloomBitsPerKey = cfg.BloomBitsPerKey
+	if cfg.TunePenguin != nil {
+		cfg.TunePenguin(&opts)
+	}
 	e, err := storage.NewEngine(cfg.Dir, opts)
 	if err != nil {
 		return nil, err

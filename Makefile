@@ -68,7 +68,7 @@ lint: gen ## Run golangci-lint
 	golangci-lint run ./...
 
 # Benchmarks. Raw output goes to bench/results/<date>-<commit>/; see
-# docs/benchmarks.md. BENCH_DATA_DIR picks the disk the engines write to.
+# bench/README.md. BENCH_DATA_DIR picks the disk the engines write to.
 .PHONY: bench
 bench: ## Microbenchmarks, -count=10 -benchmem, summarised with benchstat
 	bash bench/scripts/bench.sh full

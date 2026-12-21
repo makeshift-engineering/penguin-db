@@ -41,3 +41,8 @@ test_data/
 # Build output and local dev logs
 bin/
 .run/
+
+# Benchmark output (raw results and charts) stays local; the numbers that
+# matter are in bench/README.md
+bench/results/
+docs/images/benchmarks/

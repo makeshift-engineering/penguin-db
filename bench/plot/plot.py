@@ -1,6 +1,8 @@
-"""Draw the charts in docs/benchmarks.md from the CSV results.
+"""Draw the benchmark charts from the CSV results.
 
 Usage: python bench/plot/plot.py <results-dir> <output-dir>
+
+For example: python bench/plot/plot.py bench/results bench/results/charts
 
 Every chart is drawn from a CSV the benchmark tools wrote; nothing is
 interpolated or estimated. A chart whose CSV is missing is skipped and

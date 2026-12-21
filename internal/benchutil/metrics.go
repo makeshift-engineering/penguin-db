@@ -11,7 +11,7 @@ import (
 // compaction that rolls over to a second output file names it with a segment
 // ID that memtable rotation may already have given to a WAL segment, and the
 // flush of that segment overwrites the compaction output, losing keys (finding
-// F1 in docs/benchmarks.md). Benchmarks that write while background compaction
+// F1 in bench/README.md). Benchmarks that write while background compaction
 // can run use this value so their numbers come from a store that keeps its
 // data. It is an existing option; engine code is unchanged.
 const SingleOutputCompactionBytes uint64 = 1 << 40

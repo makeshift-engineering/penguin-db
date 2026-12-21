@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/makeshift-engineering/penguin-db/internal/storage"
 )
 
 // ErrNotFound is returned by Get for an absent key.
@@ -53,6 +55,9 @@ type Config struct {
 	BloomBitsPerKey int
 	// CacheBytes is Pebble's block cache size. Penguin has no block cache.
 	CacheBytes int64
+	// TunePenguin, if set, adjusts penguin's options after the settings
+	// above are applied. Pebble ignores it.
+	TunePenguin func(*storage.Options)
 }
 
 // DefaultConfig mirrors penguin's defaults.
