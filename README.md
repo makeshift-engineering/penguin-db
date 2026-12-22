@@ -192,3 +192,24 @@ PENGUIN_PG_DSN=postgres://postgres@localhost:5432/postgres go test ./tests/
 When penguin's numbers knowingly drift from PostgreSQL on a query (for example `FLOAT` being single precision), set `KnownDiff` on that case in `tests/sql_regression_test.go` with the reason. The case is reported as skipped only while everything else matches and numeric columns agree within a relative tolerance of 1e-6. Any other divergence still fails, such as an error on one side, missing rows, different text or a different command tag. The case also fails as soon as penguin matches exactly, so the entry gets removed.
 
 To add coverage, append a query to a scenario or add a new fixture and scenario. You never write expected output.
+
+---
+
+## 6. Benchmarks
+
+Measured on one Windows laptop with every write fsynced, against Pebble (embedded, same KV interface) and PostgreSQL 18.7 (same SQL):
+
+| | penguin | Pebble | PostgreSQL |
+| --- | --- | --- | --- |
+| Durable writes/s, 1 client | 1,128 | 1,184 | 1,162 (SQL insert) |
+| Durable writes/s, 16 clients | 1,176 | 8,500 | 8,893 (SQL insert) |
+| Read-only Get p50, 1 client | 83.1 µs | 18.6 µs | |
+| SQL point select, 10k rows, 1 client | 49.1 q/s | | 10,550 q/s |
+
+The suite also found a data-loss bug in compaction (31,870 of 200,000 fsynced keys lost after a restart with default options). All results, the findings behind these gaps, and how to reproduce every number are in [bench/README.md](bench/README.md).
+
+```bash
+make bench-quick   # smoke test
+make bench         # microbenchmarks with benchstat
+make bench-load    # end-to-end load against real processes
+```

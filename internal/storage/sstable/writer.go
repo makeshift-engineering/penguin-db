@@ -18,9 +18,16 @@ type indexEntry struct {
 	offset uint64
 }
 
+// DefaultBloomBitsPerKey is the number of Bloom filter bits allocated per
+// expected key when no WithBloomBitsPerKey option is given.
+const DefaultBloomBitsPerKey = 10
+
 // WriterOptions holds optional parameters for configuring an SSTable Writer.
 type WriterOptions struct {
 	IndexBlockSize uint64
+	// BloomBitsPerKey sizes the Bloom filter as expectedKeys * BloomBitsPerKey
+	// bits. It defaults to DefaultBloomBitsPerKey.
+	BloomBitsPerKey int
 }
 
 // WriterOption is a functional option for configuring an SSTable Writer.
@@ -30,6 +37,15 @@ type WriterOption func(*WriterOptions)
 func WithIndexBlockSize(size uint64) WriterOption {
 	return func(o *WriterOptions) {
 		o.IndexBlockSize = size
+	}
+}
+
+// WithBloomBitsPerKey sets the number of Bloom filter bits allocated per
+// expected key. It exists so tests and benchmarks can vary the filter size;
+// production code uses the default.
+func WithBloomBitsPerKey(bitsPerKey int) WriterOption {
+	return func(o *WriterOptions) {
+		o.BloomBitsPerKey = bitsPerKey
 	}
 }
 
@@ -67,7 +83,8 @@ func NewWriter(filePath string, expectedKeys int, opts ...WriterOption) (*Writer
 	}
 
 	cfg := WriterOptions{
-		IndexBlockSize: DefaultIndexBlockSize,
+		IndexBlockSize:  DefaultIndexBlockSize,
+		BloomBitsPerKey: DefaultBloomBitsPerKey,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -77,6 +94,9 @@ func NewWriter(filePath string, expectedKeys int, opts ...WriterOption) (*Writer
 
 	if cfg.IndexBlockSize == 0 {
 		return nil, fmt.Errorf("%w: got %d", ErrInvalidIndexBlockSize, cfg.IndexBlockSize)
+	}
+	if cfg.BloomBitsPerKey <= 0 {
+		return nil, fmt.Errorf("%w: got %d", ErrInvalidBloomBitsPerKey, cfg.BloomBitsPerKey)
 	}
 
 	file, err := os.OpenFile(
@@ -104,7 +124,7 @@ func NewWriter(filePath string, expectedKeys int, opts ...WriterOption) (*Writer
 	return &Writer{
 		file:           file,
 		writer:         bufio.NewWriter(file),
-		bloomFilter:    NewBloomFilter(expectedKeys, 10),
+		bloomFilter:    NewBloomFilter(expectedKeys, cfg.BloomBitsPerKey),
 		index:          make([]indexEntry, 0, estimatedIndexCap),
 		indexBlockSize: cfg.IndexBlockSize,
 	}, nil

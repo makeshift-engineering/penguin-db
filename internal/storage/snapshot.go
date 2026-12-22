@@ -26,7 +26,9 @@ type dbSnapshot struct {
 	mu      sync.Mutex
 	closed  bool
 	onClose func()
-	onScan  func(prefix []byte, level0, level1 []*sstable.Reader, imm []*memtable.SkipList) (Iterator, error)
+	// useBloom mirrors the engine's DisableBloomFilter knob (inverted).
+	useBloom bool
+	onScan   func(prefix []byte, level0, level1 []*sstable.Reader, imm []*memtable.SkipList) (Iterator, error)
 }
 
 func (s *dbSnapshot) Get(key []byte) ([]byte, error) {
@@ -58,7 +60,7 @@ func (s *dbSnapshot) Get(key []byte) ([]byte, error) {
 	level0 := s.levels[levelZero]
 	level1 := s.levels[levelOne]
 
-	value, found, deleted, _, err := searchLevels(level0, level1, key)
+	value, found, deleted, _, err := searchLevels(level0, level1, key, s.useBloom)
 	if err != nil {
 		return nil, err
 	}
@@ -179,10 +181,11 @@ func (engine *dbEngine) Snapshot() (Snapshot, error) {
 	}
 
 	return &dbSnapshot{
-		levels:  levels,
-		pinned:  pinned,
-		imm:     imm,
-		onClose: onClose,
-		onScan:  onScan,
+		levels:   levels,
+		pinned:   pinned,
+		imm:      imm,
+		onClose:  onClose,
+		onScan:   onScan,
+		useBloom: !engine.opts.DisableBloomFilter,
 	}, nil
 }

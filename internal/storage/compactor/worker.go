@@ -24,6 +24,9 @@ type Options struct {
 	ReadBufferSize int
 	EstimatedKeys  int
 	MaxSSTableSize uint64
+	// BloomBitsPerKey overrides the Bloom filter bits per key of the output
+	// SSTables. Zero keeps the sstable package default.
+	BloomBitsPerKey int
 }
 
 // Option configures custom parameter fields inside Options.
@@ -54,6 +57,17 @@ func WithMaxSSTableSize(size uint64) Option {
 	return func(option *Options) {
 		if size > 0 {
 			option.MaxSSTableSize = size
+		}
+	}
+}
+
+// WithBloomBitsPerKey sets the Bloom filter bits per key for output SSTables.
+// Values of zero or less keep the sstable package default. It exists so tests
+// and benchmarks can vary the filter size.
+func WithBloomBitsPerKey(bitsPerKey int) Option {
+	return func(option *Options) {
+		if bitsPerKey > 0 {
+			option.BloomBitsPerKey = bitsPerKey
 		}
 	}
 }
@@ -165,7 +179,11 @@ func createOutputWriter(task *Task, config *Options, segmentID int) (outFilePath
 	outFileName := fmt.Sprintf("%06d.sst", segmentID)
 	outFilePath = filepath.Join(task.OutputDirectory, outFileName)
 
-	writer, err = sstable.NewWriter(outFilePath, config.EstimatedKeys)
+	var writerOpts []sstable.WriterOption
+	if config.BloomBitsPerKey > 0 {
+		writerOpts = append(writerOpts, sstable.WithBloomBitsPerKey(config.BloomBitsPerKey))
+	}
+	writer, err = sstable.NewWriter(outFilePath, config.EstimatedKeys, writerOpts...)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create compaction writer: %w", err)
 	}

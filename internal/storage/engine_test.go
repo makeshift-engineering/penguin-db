@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2461,5 +2462,132 @@ func TestEngine_ConsecutiveGracefulShutdowns(t *testing.T) {
 
 	if len(seen) != 2 {
 		t.Errorf("expected 2 distinct L0 SSTable files, got: %v", l0Files)
+	}
+}
+
+// TestEngine_BenchmarkKnobs_DefaultsOff checks that the test and benchmark
+// knobs are off in DefaultOptions, so production behaviour is unchanged.
+func TestEngine_BenchmarkKnobs_DefaultsOff(t *testing.T) {
+	opts := DefaultOptions()
+	if opts.BloomBitsPerKey != 0 {
+		t.Errorf("BloomBitsPerKey = %d, want 0", opts.BloomBitsPerKey)
+	}
+	if opts.DisableBloomFilter {
+		t.Error("DisableBloomFilter should default to false")
+	}
+	if opts.WALOptions.SyncObserver != nil {
+		t.Error("WALOptions.SyncObserver should default to nil")
+	}
+	engine := mustNewEngine(t, t.TempDir(), opts)
+	if got := engine.(*dbEngine).sstableWriterOptions(); got != nil {
+		t.Errorf("default sstable writer options = %d entries, want none", len(got))
+	}
+}
+
+// flushedBloomBytes returns the Bloom block size of the single L0 SSTable.
+func flushedBloomBytes(t *testing.T, de *dbEngine) int {
+	t.Helper()
+	de.mu.RLock()
+	l0 := append([]*sstable.Reader(nil), de.levels[levelZero]...)
+	de.mu.RUnlock()
+	if len(l0) != 1 {
+		t.Fatalf("expected 1 L0 file, got %d", len(l0))
+	}
+	data, err := os.ReadFile(l0[0].FilePath())
+	if err != nil {
+		t.Fatalf("read sstable: %v", err)
+	}
+	const footerSize = 25
+	footer := data[len(data)-footerSize:]
+	bloomOffset := int(binary.LittleEndian.Uint64(footer[8:16]))
+	return len(data) - footerSize - bloomOffset
+}
+
+// TestEngine_BloomBitsPerKey_AppliedToFlush checks the flushed filter size
+// with the default and with the knob set.
+func TestEngine_BloomBitsPerKey_AppliedToFlush(t *testing.T) {
+	const estimatedKeys = 1000
+	tests := []struct {
+		name       string
+		bitsPerKey int
+		wantBytes  int
+	}{
+		{name: "default", bitsPerKey: 0, wantBytes: estimatedKeys * 10 / 8},
+		{name: "16 bits per key", bitsPerKey: 16, wantBytes: estimatedKeys * 16 / 8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := DefaultOptions()
+			opts.MaxMemTableSize = 4096
+			opts.FlushEstimatedKeys = estimatedKeys
+			opts.CompactionThreshold = 1 << 30
+			opts.BloomBitsPerKey = tt.bitsPerKey
+			engine := mustNewEngine(t, t.TempDir(), opts)
+			triggerFlush(t, engine, "bloom-", 0)
+			if got := flushedBloomBytes(t, engine.(*dbEngine)); got != tt.wantBytes {
+				t.Errorf("bloom block = %d bytes, want %d", got, tt.wantBytes)
+			}
+		})
+	}
+}
+
+// TestEngine_DisableBloomFilter_ReadsStayCorrect checks that skipping the
+// filter on the read path changes no results, for Get and snapshot Get.
+func TestEngine_DisableBloomFilter_ReadsStayCorrect(t *testing.T) {
+	for _, disable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disable=%v", disable), func(t *testing.T) {
+			opts := DefaultOptions()
+			opts.MaxMemTableSize = 4096
+			opts.CompactionThreshold = 1 << 30
+			opts.DisableBloomFilter = disable
+			engine := mustNewEngine(t, t.TempDir(), opts)
+			triggerFlush(t, engine, "a-", 0)
+			triggerFlush(t, engine, "b-", 0)
+
+			snap, err := engine.Snapshot()
+			if err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
+			defer snap.Close()
+
+			for _, get := range []func([]byte) ([]byte, error){engine.Get, snap.Get} {
+				for _, key := range []string{"a-00000", "b-00003"} {
+					if _, err := get([]byte(key)); err != nil {
+						t.Errorf("Get(%s): %v", key, err)
+					}
+				}
+				if _, err := get([]byte("zz-missing")); !errors.Is(err, ErrKeyNotFound) {
+					t.Errorf("Get(missing) error = %v, want ErrKeyNotFound", err)
+				}
+			}
+			if snap.(*dbSnapshot).useBloom == disable {
+				t.Errorf("snapshot useBloom = %v with DisableBloomFilter = %v", snap.(*dbSnapshot).useBloom, disable)
+			}
+		})
+	}
+}
+
+// TestEngine_WALSyncObserver_Forwarded checks that the WAL fsync hook set in
+// Options.WALOptions reaches the engine's WAL writer.
+func TestEngine_WALSyncObserver_Forwarded(t *testing.T) {
+	var mu sync.Mutex
+	tickets := 0
+	opts := DefaultOptions()
+	opts.WALOptions.SyncObserver = func(n, _ int) {
+		mu.Lock()
+		tickets += n
+		mu.Unlock()
+	}
+	engine := mustNewEngine(t, t.TempDir(), opts)
+	const n = 20
+	for i := range n {
+		if err := engine.Put(context.Background(), []byte(fmt.Sprintf("k%02d", i)), []byte("v")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if tickets != n {
+		t.Errorf("tickets observed = %d, want %d", tickets, n)
 	}
 }

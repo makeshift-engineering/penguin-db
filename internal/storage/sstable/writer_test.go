@@ -1885,3 +1885,58 @@ func TestWriter_ConfigurableIndexBlockSize(t *testing.T) {
 		t.Errorf("expected multiple index entries for custom block size 64 bytes, got %d", len(r.index))
 	}
 }
+
+// TestWriter_BloomBitsPerKey checks the default filter size and the
+// WithBloomBitsPerKey benchmark option.
+func TestWriter_BloomBitsPerKey(t *testing.T) {
+	const expectedKeys = 1000
+	tests := []struct {
+		name       string
+		opts       []WriterOption
+		wantBytes  int
+		wantHashes uint8
+		wantErr    error
+	}{
+		{name: "default is 10 bits per key", wantBytes: expectedKeys * 10 / 8, wantHashes: 6},
+		{name: "explicit default", opts: []WriterOption{WithBloomBitsPerKey(DefaultBloomBitsPerKey)}, wantBytes: expectedKeys * 10 / 8, wantHashes: 6},
+		{name: "20 bits per key", opts: []WriterOption{WithBloomBitsPerKey(20)}, wantBytes: expectedKeys * 20 / 8, wantHashes: 13},
+		{name: "zero is rejected", opts: []WriterOption{WithBloomBitsPerKey(0)}, wantErr: ErrInvalidBloomBitsPerKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(testDir(t), "bloom_bits.sst")
+			w, err := NewWriter(path, expectedKeys, tt.opts...)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("NewWriter error = %v, want %v", err, tt.wantErr)
+				}
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Errorf("file should not be created on invalid options")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewWriter: %v", err)
+			}
+			if err := w.Add([]byte("k"), []byte("v"), OpcodePut); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			footer := data[len(data)-footerSize:]
+			bloomOffset := binary.LittleEndian.Uint64(footer[footerBloomOffsetOffset:footerBloomNumHashesOffset])
+			gotBytes := len(data) - footerSize - int(bloomOffset)
+			if gotBytes != tt.wantBytes {
+				t.Errorf("bloom block = %d bytes, want %d", gotBytes, tt.wantBytes)
+			}
+			if got := footer[footerBloomNumHashesOffset]; got != tt.wantHashes {
+				t.Errorf("numHashes = %d, want %d", got, tt.wantHashes)
+			}
+		})
+	}
+}
